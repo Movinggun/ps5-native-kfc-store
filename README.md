@@ -17,7 +17,6 @@ together on a console, and other firmware versions are unverified.
 
 ![Catalog in the original PlayStation Store](backend/docs/screenshots/catalog.jpg)
 
-![Subscriptions tab in the original PlayStation Store](backend/docs/screenshots/subscriptions.jpg)
 
 ## What it does
 

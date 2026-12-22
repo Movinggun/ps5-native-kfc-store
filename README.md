@@ -16,6 +16,8 @@ This is a **v0.1.1 preview**. The client has been observed on firmware
 **13.20** only. The new public backend and client have not yet been tested
 together on a console, and other firmware versions are unverified.
 
+Youtube Demo: https://www.youtube.com/watch?v=fvehGI8kflM
+
 ![Latest tab in the original PlayStation Store](backend/docs/screenshots/latest.png)
 
 ![PS5 games in the original PlayStation Store](backend/docs/screenshots/ps5-games.png)

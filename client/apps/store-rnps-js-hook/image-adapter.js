@@ -1,0 +1,311 @@
+/* Opt-in image URL shim for NPXS40047 OTA module #529. The stock helper
+ * sends unknown image hosts through Sony's remote image proxy, which cannot
+ * reach a private LAN address. Only artwork already present in the installed
+ * KFC projection and served by the pinned LAN art routes bypasses that proxy.
+ * Evaluation alone changes nothing. No download or install path is touched.
+ */
+(function (root) {
+  'use strict';
+
+  var slot = '__kfcStoreImageAdapterV1';
+  if (!root || root[slot]) return;
+
+  var otaSha256 = '88dedcf23c9ad601a65ba4e7aabcee8b10ad5c1abef0751dba48261e534f31fb';
+  var maxArmMs = 2000;
+  var packageArt = /^http:\/\/10\.0\.4\.129:4178\/api\/art\/[a-f0-9]{24}-(?:cover|hero)\.png(?:\?v=2)?$/;
+  var metadataArt = /^http:\/\/10\.0\.4\.129:4178\/api\/metadata-art\/[A-Za-z0-9_-]{3,80}\.(?:cover|hero)\.(?:png|jpe?g|webp)$/;
+  var enrichedArt = /^http:\/\/10\.0\.4\.129:4178\/api\/enriched-art\/[a-f0-9]{64}-(?:512x512|1920x1080)\.png$/;
+  var campaignArt = /^http:\/\/10\.0\.4\.129:4178\/api\/campaign-art\/[a-z0-9][a-z0-9-]{0,60}-[a-f0-9]{16}-(?:hero|feature|thumbnail|panel|browse)\.png$/;
+  var campaignArtV2 = /^http:\/\/10\.0\.4\.129:4178\/api\/campaign-art\/[a-z0-9][a-z0-9-]{0,41}-[a-f0-9]{16}-[0-9]{3,4}x[0-9]{3,4}-v2-[a-f0-9]{16}\.png$/;
+  var campaignSizes = [
+    '1920x1080', '1920x658', '1920x418', '1576x600', '1576x360',
+    '1576x300', '877x658', '772x579', '772x294', '520x280',
+    '520x200', '504x504', '424x127', '418x418', '370x555',
+    '370x370', '370x209', '236x236', '236x133'
+  ];
+  // 0 idle, 1 armed, 2 factory captured, 3 ready, 4 missed,
+  // 5 expired, 6 unsupported shape, 7 stopped, 8 factory failed.
+  var state = 0;
+  // 0 none, 1 verified active HBC digest, 2 OTA loader shape only.
+  var gateMode = 0;
+  var allowed = null;
+  var allowedCount = 0;
+  var moduleTable = null;
+  var originalFactory = null;
+  var factoryShim = null;
+  var exportObject = null;
+  var originalNetwork = null;
+  var originalBoxArt = null;
+  var wrappedNetwork = null;
+  var wrappedBoxArt = null;
+  var timer = null;
+  var captures = 0;
+  var networkBypass = 0;
+  var boxArtBypass = 0;
+  var delegatedCalls = 0;
+  var errors = 0;
+
+  function bump(number) { return number < 65535 ? number + 1 : 65535; }
+  function own(object, key) {
+    return Reflect.apply(Object.prototype.hasOwnProperty, object, [key]);
+  }
+  function stopTimer() {
+    if (timer !== null) {
+      root.clearTimeout(timer);
+      timer = null;
+    }
+  }
+  function restoreFactory() {
+    if (moduleTable && factoryShim && moduleTable[529] === factoryShim) {
+      try { moduleTable[529] = originalFactory; }
+      catch (_) { errors = bump(errors); }
+    }
+  }
+  function restoreExports() {
+    if (!exportObject) return;
+    if (wrappedNetwork && exportObject.getNetworkImageURL === wrappedNetwork) {
+      try { exportObject.getNetworkImageURL = originalNetwork; }
+      catch (_) { errors = bump(errors); }
+    }
+    if (wrappedBoxArt && exportObject.getBoxArtUrl === wrappedBoxArt) {
+      try { exportObject.getBoxArtUrl = originalBoxArt; }
+      catch (_) { errors = bump(errors); }
+    }
+  }
+  function allowedArt(value) {
+    if (state !== 3 || typeof value !== 'string' || !allowed ||
+        !(packageArt.test(value) || metadataArt.test(value) || enrichedArt.test(value) ||
+          campaignArt.test(value) || campaignArtV2.test(value)) ||
+        !own(allowed, value)) return false;
+    var adapter = root.__kfcStoreFetchAdapterV1;
+    try { return !!(adapter && adapter.status().installed); }
+    catch (_) { errors = bump(errors); return false; }
+  }
+  function projectedArt(product) {
+    var adapter = root.__kfcStoreFetchAdapterV1;
+    if (!product || typeof product.id !== 'string' ||
+        !adapter || !adapter.status().installed ||
+        !adapter.isSyntheticProductId(product.id)) return null;
+    var images = product.media && product.media.images;
+    if (!Array.isArray(images) || images.length > 8) return null;
+    for (var i = 0; i < images.length; ++i) {
+      var url = images[i] && images[i].url;
+      if (allowedArt(url)) return url;
+    }
+    return null;
+  }
+  function decorate(exports) {
+    var networkDescriptor = exports &&
+      Object.getOwnPropertyDescriptor(exports, 'getNetworkImageURL');
+    var boxDescriptor = exports &&
+      Object.getOwnPropertyDescriptor(exports, 'getBoxArtUrl');
+    if (!networkDescriptor || !networkDescriptor.writable ||
+        typeof networkDescriptor.value !== 'function' ||
+        !boxDescriptor || !boxDescriptor.writable ||
+        typeof boxDescriptor.value !== 'function') {
+      state = 6;
+      return false;
+    }
+    var priorNetwork = networkDescriptor.value;
+    var priorBoxArt = boxDescriptor.value;
+    var nextNetwork = function (url) {
+      if (allowedArt(url)) {
+        networkBypass = bump(networkBypass);
+        return url;
+      }
+      delegatedCalls = bump(delegatedCalls);
+      return Reflect.apply(priorNetwork, this, arguments);
+    };
+    var nextBoxArt = function (sku) {
+      var url = null;
+      try { url = projectedArt(sku && sku.product); }
+      catch (_) { errors = bump(errors); }
+      if (url) {
+        boxArtBypass = bump(boxArtBypass);
+        return url;
+      }
+      delegatedCalls = bump(delegatedCalls);
+      return Reflect.apply(priorBoxArt, this, arguments);
+    };
+    try {
+      exports.getNetworkImageURL = nextNetwork;
+      if (exports.getNetworkImageURL !== nextNetwork) throw new Error('readonly');
+      exports.getBoxArtUrl = nextBoxArt;
+      if (exports.getBoxArtUrl !== nextBoxArt) throw new Error('readonly');
+      exportObject = exports;
+      originalNetwork = priorNetwork;
+      originalBoxArt = priorBoxArt;
+      wrappedNetwork = nextNetwork;
+      wrappedBoxArt = nextBoxArt;
+      state = 3;
+      return true;
+    } catch (_) {
+      errors = bump(errors);
+      try {
+        if (exports.getNetworkImageURL === nextNetwork)
+          exports.getNetworkImageURL = priorNetwork;
+        if (exports.getBoxArtUrl === nextBoxArt)
+          exports.getBoxArtUrl = priorBoxArt;
+      } catch (_) { errors = bump(errors); }
+      state = 6;
+      return false;
+    }
+  }
+
+  function collectArtwork(adapter, categoryId) {
+    var page;
+    try { page = adapter.syntheticCategoryPage(categoryId, 0, 1000); }
+    catch (_) { return null; }
+    if (!page || !Array.isArray(page.products) ||
+        page.products.length < 1 || page.products.length > 1000) return null;
+    var urls = Object.create(null);
+    var count = 0;
+    for (var i = 0; i < page.products.length; ++i) {
+      var product = page.products[i];
+      if (!product || !adapter.isSyntheticProductId(product.id)) return null;
+      var images = product.media && product.media.images;
+      if (!Array.isArray(images) || images.length > 8) return null;
+      for (var j = 0; j < images.length; ++j) {
+        var url = images[j] && images[j].url;
+        if ((packageArt.test(url) || metadataArt.test(url) || enrichedArt.test(url) ||
+             campaignArt.test(url)) && !own(urls, url)) {
+          urls[url] = true;
+          count++;
+        }
+      }
+      var campaign = product.campaignArtwork;
+      if (campaign) {
+        var bySize = campaign.bySize;
+        if (campaign.version !== 2 || !bySize ||
+            typeof bySize !== 'object' || Array.isArray(bySize) ||
+            Object.keys(bySize).length !== campaignSizes.length) return null;
+        for (j = 0; j < campaignSizes.length; ++j) {
+          var size = campaignSizes[j];
+          url = bySize[size];
+          if (typeof url !== 'string' || !campaignArtV2.test(url) ||
+              url.indexOf('-' + size + '-v2-') === -1) return null;
+          if (!own(urls, url)) {
+            urls[url] = true;
+            count++;
+          }
+        }
+      }
+    }
+    return count ? {urls: urls, count: count} : null;
+  }
+
+  function armWithMode(options, mode) {
+    var adapter = root.__kfcStoreFetchAdapterV1;
+    var bgs = root.__kfcStoreBgsAdapterV1;
+    if (state !== 0 || !options ||
+        (mode === 1 && options.verifiedHbcSha256 !== otaSha256) ||
+        (mode !== 1 && mode !== 2) ||
+        typeof options.categoryId !== 'string' ||
+        !adapter || typeof adapter.isSyntheticProductId !== 'function' ||
+        typeof adapter.syntheticCategoryPage !== 'function' ||
+        !adapter.status().installed ||
+        !bgs || typeof bgs.armVisualOnly !== 'function' ||
+        !root.Reflect || typeof root.Reflect.apply !== 'function' ||
+        typeof root.setTimeout !== 'function' ||
+        typeof root.clearTimeout !== 'function') return false;
+    var artwork = collectArtwork(adapter, options.categoryId);
+    if (!artwork) return false;
+    allowed = artwork.urls;
+    allowedCount = artwork.count;
+    gateMode = mode;
+    state = 1;
+    try {
+      timer = root.setTimeout(function () {
+        if (state === 1 || state === 2) state = 5;
+        restoreFactory();
+        timer = null;
+      }, maxArmMs);
+      return true;
+    } catch (_) {
+      errors = bump(errors);
+      allowed = null;
+      allowedCount = 0;
+      state = 6;
+      return false;
+    }
+  }
+  function arm(options) { return armWithMode(options, 1); }
+  function armVisualOnly(options) { return armWithMode(options, 2); }
+
+  // Called only by bgs-adapter.js after its strict #606 entry capture.
+  function captureLoader(req, mode) {
+    if (state !== 1 || gateMode !== mode || !req ||
+        typeof req !== 'function' || req.s !== 606 ||
+        !Array.isArray(req.m) || req.m.length !== 1774 ||
+        typeof req.m[606] !== 'function' ||
+        typeof req.m[529] !== 'function' ||
+        typeof req.m[1105] !== 'function' ||
+        typeof req.m[1107] !== 'function' || !req.c ||
+        !req.c[606] || req.c[606].i !== 606) return false;
+    captures = bump(captures);
+    if (own(req.c, 529)) {
+      var cached = req.c[529];
+      if (!cached || cached.i !== 529 || !cached.exports) {
+        state = 6;
+        return false;
+      }
+      stopTimer();
+      return decorate(cached.exports);
+    }
+    moduleTable = req.m;
+    originalFactory = moduleTable[529];
+    factoryShim = function (module, exports, innerRequire) {
+      restoreFactory();
+      stopTimer();
+      var result;
+      try {
+        result = Reflect.apply(originalFactory, this,
+                               [module, exports, innerRequire]);
+      } catch (error) {
+        state = 8;
+        throw error;
+      }
+      if (state === 2) decorate(module && module.exports);
+      return result;
+    };
+    try {
+      moduleTable[529] = factoryShim;
+      state = moduleTable[529] === factoryShim ? 2 : 6;
+      return state === 2;
+    } catch (_) {
+      errors = bump(errors);
+      state = 6;
+      return false;
+    }
+  }
+  function captureVerifiedLoader(req, digest) {
+    return digest === otaSha256 && captureLoader(req, 1);
+  }
+  function captureVisualLoader(req) { return captureLoader(req, 2); }
+  function finishBundle() {
+    if (state === 1) state = 4;
+    if (state === 4) {
+      restoreFactory();
+      stopTimer();
+    }
+  }
+  function uninstall() {
+    restoreFactory();
+    restoreExports();
+    stopTimer();
+    allowed = null;
+    allowedCount = 0;
+    state = 7;
+  }
+  function status() {
+    return {state: state, gateMode: gateMode, captures: captures,
+      allowedUrls: allowedCount, networkBypass: networkBypass,
+      boxArtBypass: boxArtBypass, delegatedCalls: delegatedCalls,
+      errors: errors};
+  }
+  root[slot] = {arm: arm, armVisualOnly: armVisualOnly,
+                captureVerifiedLoader: captureVerifiedLoader,
+                captureVisualLoader: captureVisualLoader,
+                finishBundle: finishBundle, uninstall: uninstall,
+                status: status};
+})(typeof globalThis !== 'undefined' ? globalThis : this);

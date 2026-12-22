@@ -1,0 +1,25 @@
+# External toolchains and source dependencies
+/toolchains/
+/references/
+**/node_modules/
+# Generated outputs and local runtime state
+**/build*/
+**/.local/
+**/__pycache__/
+**/test/
+**/tests/
+*.pyc
+/releases/
+/apps/native-store-public/config.json
+/apps/native-store-public/catalog.json
+/apps/native-store-public/data/
+/apps/native-store-public/media/
+/apps/native-store-public/packages/
+*.pkg
+*.elf
+*.o
+*.a
+*.so
+*.dll
+*.exe
+*.log

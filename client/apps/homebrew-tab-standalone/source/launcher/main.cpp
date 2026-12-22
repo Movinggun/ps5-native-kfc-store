@@ -1,0 +1,344 @@
+/*
+ * HomebrewTab companion launcher. This ELF contains only a dedicated
+ * HomebrewTabShell ELF, the PS5 process/injection helpers it needs, and its own
+ * logging. It does not start, replace, or embed a HEN.
+ */
+#include <onion/log.h>
+#include <onion/elfldr.h>
+#include <onion/proc.h>
+#include <onion/proc_query.h>
+#include <ps5/kernel.h>
+
+extern "C" {
+#include "injector.h"
+}
+
+#include <cerrno>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <cstdio>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+extern "C" {
+extern const unsigned char homebrew_tab_shell_elf_start[];
+extern const unsigned char homebrew_tab_shell_elf_end[];
+struct OrbisKernelSwVersion {
+  uint64_t pad0;
+  char version_str[0x1C];
+  uint32_t version;
+  uint64_t pad1;
+};
+int sceKernelGetProsperoSystemSwVersion(OrbisKernelSwVersion *version);
+}
+
+namespace {
+constexpr uintptr_t kMaxShellElfBytes = 64u * 1024u * 1024u;
+constexpr const char *kStateDir = "/system_tmp/HomebrewTab";
+constexpr const char *kRuntimeDir = "/data/HomebrewTabRuntime";
+constexpr const char *kLoadedPid = "/data/HomebrewTabRuntime/loaded.pid";
+constexpr const char *kAttemptPid = "/system_tmp/HomebrewTab/attempt.pid";
+constexpr const char *kInjectLock = "/system_tmp/HomebrewTab/inject.lock";
+constexpr const char *kDisabledFlag = "/data/HomebrewTab/disabled";
+
+bool marker_matches(const char *path, pid_t pid, uint64_t generation) {
+  int fd = open(path, O_RDONLY | O_NOFOLLOW);
+  if (fd < 0)
+    return false;
+  struct stat st{};
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return false;
+  }
+  char text[64] = {};
+  const ssize_t length = read(fd, text, sizeof(text) - 1);
+  close(fd);
+  if (length <= 0)
+    return false;
+  char *end = nullptr;
+  const long marker_pid = std::strtol(text, &end, 10);
+  if (end == text || marker_pid <= 1 || *end != ' ')
+    return false;
+  const char *generation_text = end + 1;
+  const unsigned long long marker_generation =
+      std::strtoull(generation_text, &end, 10);
+  if (end == generation_text || (*end != '\0' && *end != '\n'))
+    return false;
+  return pid == marker_pid && generation != 0 &&
+         generation == marker_generation;
+}
+
+bool write_attempt_marker(pid_t pid, uint64_t generation) {
+  char temp[] = "/system_tmp/HomebrewTab/attempt.XXXXXX";
+  const int fd = mkstemp(temp);
+  if (fd < 0)
+    return false;
+  char text[64];
+  const int length = std::snprintf(text, sizeof(text), "%ld %llu\n",
+                                   static_cast<long>(pid),
+                                   static_cast<unsigned long long>(generation));
+  const bool written = length > 0 && length < static_cast<int>(sizeof(text)) &&
+                       write(fd, text, static_cast<size_t>(length)) == length &&
+                       fsync(fd) == 0;
+  const bool closed = close(fd) == 0;
+  if (!written || !closed || rename(temp, kAttemptPid) != 0) {
+    (void)unlink(temp);
+    return false;
+  }
+  return true;
+}
+
+bool same_shell(pid_t pid, uint64_t generation) {
+  if (pid <= 1 || onion_find_pid("SceShellUI") != pid ||
+      !onion_proc_is_alive(pid))
+    return false;
+  const uint64_t now = onion_proc_generation(pid);
+  return generation != 0 && now == generation;
+}
+
+bool wait_for_shellui_libraries(pid_t pid, uint64_t generation) {
+  // Wait for the libraries used by the ShellUI component, independent of
+  // whether any HEN is running.
+  constexpr const char *required[] = {
+      "libSceNpTrophy.sprx", "libSceNpTrophy2.sprx",
+      "libmonosgen-2.0.sprx"};
+  for (int attempt = 0; attempt < 60; ++attempt) {
+    if (!same_shell(pid, generation))
+      return false;
+    if (get_module_handle(pid, required[0]) > 0 &&
+        get_module_handle(pid, required[1]) > 0 &&
+        get_module_handle(pid, required[2]) > 0)
+      return true;
+    usleep(500000);
+  }
+  return false;
+}
+
+bool observe_stable_shellui(pid_t pid, uint64_t generation) {
+  // A stable process and loaded runtime avoid racing normal ShellUI startup.
+  // The module itself checks its Mono targets and rejects foreign hooks.
+  for (int attempt = 0; attempt < 40; ++attempt) {
+    if (!same_shell(pid, generation) ||
+        get_module_handle(pid, "libmonosgen-2.0.sprx") <= 0)
+      return false;
+    usleep(250000);
+  }
+  return same_shell(pid, generation) &&
+         get_module_handle(pid, "libmonosgen-2.0.sprx") > 0;
+}
+
+bool prepare_runtime_dir() {
+  // The elevated loader sees /data; sandboxed ShellUI sees this same volume
+  // under /user/data. Both processes need access to the shared marker files.
+  // Overrides remain in a separate private directory.
+  if (mkdir(kRuntimeDir, 0777) != 0 && errno != EEXIST) {
+    const int error = errno;
+    LOG_ERROR("Runtime directory mkdir failed: path=%s errno=%d", kRuntimeDir,
+              error);
+    return false;
+  }
+  const int fd = open(kRuntimeDir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if (fd < 0) {
+    const int error = errno;
+    LOG_ERROR("Runtime directory open failed: path=%s errno=%d", kRuntimeDir,
+              error);
+    return false;
+  }
+  struct stat dir{};
+  if (fstat(fd, &dir) != 0) {
+    const int error = errno;
+    LOG_ERROR("Runtime directory fstat failed: path=%s errno=%d", kRuntimeDir,
+              error);
+    close(fd);
+    return false;
+  }
+  const uid_t euid = geteuid();
+  if (!S_ISDIR(dir.st_mode) || (dir.st_uid != 0 && dir.st_uid != euid)) {
+    LOG_ERROR("Runtime directory type/owner rejected: mode=%#o uid=%u "
+              "euid=%u", static_cast<unsigned>(dir.st_mode),
+              static_cast<unsigned>(dir.st_uid), static_cast<unsigned>(euid));
+    close(fd);
+    return false;
+  }
+  if ((dir.st_mode & 0777) != 0777) {
+    if (fchmod(fd, 0777) != 0) {
+      const int error = errno;
+      LOG_ERROR("Runtime directory chmod failed: mode=%#o uid=%u errno=%d",
+                static_cast<unsigned>(dir.st_mode),
+                static_cast<unsigned>(dir.st_uid), error);
+      close(fd);
+      return false;
+    }
+    if (fstat(fd, &dir) != 0) {
+      const int error = errno;
+      LOG_ERROR("Runtime directory post-chmod fstat failed: errno=%d", error);
+      close(fd);
+      return false;
+    }
+    if ((dir.st_mode & 0777) != 0777) {
+      LOG_ERROR("Runtime directory remains inaccessible: mode=%#o uid=%u",
+                static_cast<unsigned>(dir.st_mode),
+                static_cast<unsigned>(dir.st_uid));
+      close(fd);
+      return false;
+    }
+  }
+  LOG_INFO("Runtime directory ready: mode=%#o uid=%u euid=%u",
+           static_cast<unsigned>(dir.st_mode),
+           static_cast<unsigned>(dir.st_uid), static_cast<unsigned>(euid));
+  close(fd);
+  return true;
+}
+
+int lock_injection() {
+  if (mkdir(kStateDir, 0755) != 0 && errno != EEXIST)
+    return -1;
+  struct stat dir{};
+  if (lstat(kStateDir, &dir) != 0 || !S_ISDIR(dir.st_mode))
+    return -1;
+  const int fd = open(kInjectLock, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+  if (fd < 0)
+    return -1;
+  struct stat lock{};
+  if (fstat(fd, &lock) != 0 || !S_ISREG(lock.st_mode)) {
+    close(fd);
+    return -1;
+  }
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+} // namespace
+
+int main() {
+  onion_log_configure("HomebrewTab", nullptr);
+
+  // An opt-out survives a reboot even though the module and its state under
+  // /system_tmp do not. Fail closed if the flag cannot be inspected.
+  struct stat disabled{};
+  if (lstat(kDisabledFlag, &disabled) == 0) {
+    LOG_INFO("HomebrewTab disabled by %s", kDisabledFlag);
+    return 0;
+  }
+  if (errno != ENOENT) {
+    LOG_ERROR("Could not inspect the HomebrewTab disable flag");
+    return 1;
+  }
+
+  OrbisKernelSwVersion live_version{};
+  if (sceKernelGetProsperoSystemSwVersion(&live_version) != 0) {
+    LOG_ERROR("Could not read the live system firmware version");
+    return 1;
+  }
+  const uint32_t live_fw = live_version.version;
+  const uint32_t sdk_fw = kernel_get_fw_version();
+  if ((sdk_fw & 0xffff0000u) == 0 || KERNEL_ADDRESS_DATA_BASE == 0 ||
+      KERNEL_ADDRESS_ALLPROC == 0 ||
+      (live_fw & 0xffff0000u) != (sdk_fw & 0xffff0000u)) {
+    LOG_ERROR("Unsupported or inconsistent firmware: live=%#x sdk=%#x "
+              "kernel_data=%#lx allproc=%#lx", live_fw, sdk_fw,
+              static_cast<unsigned long>(KERNEL_ADDRESS_DATA_BASE),
+              static_cast<unsigned long>(KERNEL_ADDRESS_ALLPROC));
+    return 1;
+  }
+  LOG_INFO("Runtime firmware profile live=%#x sdk=%#x", live_fw, sdk_fw);
+
+  const uintptr_t start =
+      reinterpret_cast<uintptr_t>(homebrew_tab_shell_elf_start);
+  const uintptr_t end = reinterpret_cast<uintptr_t>(homebrew_tab_shell_elf_end);
+  const size_t shell_size = end > start ? static_cast<size_t>(end - start) : 0;
+  if (shell_size < 64 || shell_size > kMaxShellElfBytes ||
+      elfldr_sanity_check(
+          const_cast<unsigned char *>(homebrew_tab_shell_elf_start),
+          shell_size) != 0) {
+    LOG_ERROR("Embedded HomebrewTabShell ELF is invalid");
+    return 1;
+  }
+
+  const pid_t shell_pid = onion_find_pid("SceShellUI");
+  if (shell_pid <= 1) {
+    LOG_ERROR("SceShellUI was not found");
+    return 1;
+  }
+  const uint64_t generation = onion_proc_generation(shell_pid);
+  if (generation == 0) {
+    LOG_ERROR("Could not identify the SceShellUI process generation");
+    return 1;
+  }
+  const int lock_fd = lock_injection();
+  if (lock_fd < 0) {
+    LOG_ERROR("Another HomebrewTab injection is active or state lock failed");
+    return 1;
+  }
+  if (!prepare_runtime_dir()) {
+    LOG_ERROR("Shared HomebrewTabRuntime directory is unavailable or unsafe");
+    close(lock_fd);
+    return 1;
+  }
+  if (marker_matches(kLoadedPid, shell_pid, generation)) {
+    LOG_INFO("HomebrewTabShell is already loaded in pid=%d", shell_pid);
+    close(lock_fd);
+    return 0;
+  }
+  if (!wait_for_shellui_libraries(shell_pid, generation)) {
+    LOG_ERROR("SceShellUI pid=%d did not reach the library readiness gate",
+              shell_pid);
+    close(lock_fd);
+    return 1;
+  }
+  if (!observe_stable_shellui(shell_pid, generation)) {
+    LOG_ERROR("SceShellUI pid=%d was not stable for 10 seconds", shell_pid);
+    close(lock_fd);
+    return 1;
+  }
+  if (!same_shell(shell_pid, generation)) {
+    LOG_ERROR("SceShellUI changed while waiting; injection skipped");
+    close(lock_fd);
+    return 1;
+  }
+  // A prior attempt may have loaded the module but failed before its ready
+  // marker. Do not risk injecting a second copy into the same process.
+  if (marker_matches(kAttemptPid, shell_pid, generation)) {
+    LOG_ERROR("Previous injection is unconfirmed for this ShellUI generation");
+    close(lock_fd);
+    return 1;
+  }
+  if (!write_attempt_marker(shell_pid, generation)) {
+    LOG_ERROR("Could not persist the injection attempt marker");
+    close(lock_fd);
+    return 1;
+  }
+
+  LOG_INFO("Injecting HomebrewTabShell (%zu bytes) into SceShellUI pid=%d",
+           shell_size, shell_pid);
+  if (!inject_elf(shell_pid,
+                  const_cast<unsigned char *>(homebrew_tab_shell_elf_start))) {
+    LOG_ERROR("HomebrewTabShell injection failed");
+    close(lock_fd);
+    return 1;
+  }
+
+  // The ShellUI component writes this marker only after its hooks commit.
+  // An injection that merely returned from ptrace is not considered ready.
+  for (int attempt = 0; attempt < 40; ++attempt) {
+    if (!same_shell(shell_pid, generation)) {
+      LOG_ERROR("SceShellUI restarted before HomebrewTabShell became ready");
+      close(lock_fd);
+      return 1;
+    }
+    if (marker_matches(kLoadedPid, shell_pid, generation)) {
+      LOG_INFO("HomebrewTabShell ready in SceShellUI pid=%d", shell_pid);
+      close(lock_fd);
+      return 0;
+    }
+    usleep(250000);
+  }
+  LOG_ERROR("HomebrewTabShell did not report ready within 10 seconds");
+  close(lock_fd);
+  return 1;
+}

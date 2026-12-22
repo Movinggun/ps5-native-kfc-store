@@ -1,0 +1,7 @@
+#pragma once
+
+namespace homebrew_tab {
+inline constexpr char kStoreVisualSnapshotSha256[] = "@HBT_STORE_SAFE_SHA256@";
+inline constexpr char kStoreVisualSnapshotCategoryId[] = "@HBT_STORE_SAFE_CATEGORY_ID@";
+inline constexpr char kStoreVisualSnapshotProductCount[] = "@HBT_STORE_SAFE_PRODUCT_COUNT@";
+}

@@ -22,12 +22,13 @@ function validPackage(pkg) {
   return pkg.kind !== "base" || pkg.contentId.slice(7, 16) === pkg.titleId;
 }
 
-function packageRecord(ref, pkg) {
+function packageRecord(ref, pkg, firstSeenAt) {
   return { id: packageId(ref), type: pkg.kind, platform: pkg.platform,
     titleId: pkg.titleId, contentId: pkg.contentId,
     title: cleanTitle(pkg.title, pkg.titleId), version: String(pkg.version || "").slice(0, 40),
     sizeBytes: pkg.size, minimumFirmware: pkg.minimumFirmware || "",
     packageType: pkg.packageType, metadataStatus: pkg.metadataStatus,
+    firstSeenAt,
     file: { directory: ref.directory, path: ref.file } };
 }
 
@@ -36,7 +37,46 @@ function artRef(item, kind) {
   return { directory: "scanned", file: `${item.record.id}-${kind}.png` };
 }
 
-function manifestFrom(entries) {
+async function sidecarFor(id, directory, filenames) {
+  if (!directory || !filenames?.size) return {};
+  let value = {};
+  if (filenames.has(`${id}.json`))
+    try {
+      const file = path.join(directory, `${id}.json`);
+      const stat = await fsp.lstat(file);
+      if (stat.isFile() && stat.size <= 64 * 1024)
+        value = JSON.parse(await fsp.readFile(file, "utf8"));
+    } catch { /* A sidecar is optional; art files can still exist without one. */ }
+  if (!value || typeof value !== "object" || Array.isArray(value)) value = {};
+  const result = {};
+  for (const [key, maximum] of [["title", 200], ["description", 5000]])
+    if (typeof value[key] === "string" && value[key].length <= maximum &&
+        !/[\x00-\x1f\x7f]/.test(value[key]))
+      result[key] = value[key].trim();
+  if (Array.isArray(value.genres) && value.genres.length <= 20 &&
+      value.genres.every(genre => typeof genre === "string" &&
+        genre.length <= 80 && !/[\x00-\x1f\x7f]/.test(genre)))
+    result.genres = value.genres.map(genre => genre.trim()).filter(Boolean);
+  for (const kind of ["cover", "hero"])
+    for (const extension of ["png", "jpg", "jpeg", "webp"]) {
+      const filename = `${id}.${kind}.${extension}`;
+      if (!filenames.has(filename)) continue;
+      try {
+        const stat = await fsp.lstat(path.join(directory, filename));
+        if (!stat.isFile() || stat.size < 1 || stat.size > 12 * 1024 * 1024)
+          continue;
+        result[kind] = { directory: "metadata", file: filename };
+        break;
+      } catch { /* An optional image is absent. */ }
+    }
+  return result;
+}
+
+async function manifestFrom(entries, metadataDirectory) {
+  let metadataFiles = null;
+  if (metadataDirectory)
+    try { metadataFiles = new Set(await fsp.readdir(metadataDirectory)); }
+    catch { metadataFiles = new Set(); }
   const grouped = new Map();
   for (const item of entries) {
     const key = item.record.titleId;
@@ -61,6 +101,20 @@ function manifestFrom(entries) {
       game.description = String(representative.pkg.description).slice(0, 700);
     if (cover) game.cover = artRef(cover, "cover");
     if (hero) game.hero = artRef(hero, "hero");
+    const local = await sidecarFor(id, metadataDirectory, metadataFiles);
+    if (local.title) game.title = local.title;
+    if (local.description) game.description = local.description;
+    if (local.genres) game.genres = local.genres;
+    if (local.cover) game.cover = local.cover;
+    if (local.hero) game.hero = local.hero;
+    const firstSeen = (items.some(item => item.record.type === "base") ?
+      items.filter(item => item.record.type === "base") : items)
+      .map(item => item.record.firstSeenAt).filter(Boolean).sort();
+    const updates = items.filter(item => item.record.type === "update")
+      .map(item => item.record.firstSeenAt).filter(Boolean).sort();
+    game.addedAt = firstSeen[0] || "";
+    game.hasUpdates = items.some(item => item.record.type === "update");
+    game.updateAddedAt = updates.at(-1) || "";
     games.push(game);
   }
   games.sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
@@ -101,7 +155,9 @@ function createCatalogScanner(config, seedManifest = null) {
               game[kind].file === `${id}-${kind}.png`)
             pkg[`${kind}Url`] = `/api/art/${game[kind].file}`;
         seeded.set(id, { directory: ref.directory, size: null, mtimeMs: null,
-          record: packageRecord(ref, pkg), pkg });
+          record: packageRecord(ref, pkg,
+            Number.isFinite(Date.parse(raw.firstSeenAt)) ? raw.firstSeenAt :
+              new Date().toISOString()), pkg });
       }
     }
     return seeded;
@@ -184,7 +240,8 @@ function createCatalogScanner(config, seedManifest = null) {
             continue;
           }
           next.set(id, { directory, size: stat.size, mtimeMs: stat.mtimeMs,
-            record: packageRecord(ref, pkg), pkg });
+            record: packageRecord(ref, pkg,
+              old?.record.firstSeenAt || new Date().toISOString()), pkg });
           stats.indexed++;
         } catch (error) {
           sourceFailed = true;
@@ -210,7 +267,7 @@ function createCatalogScanner(config, seedManifest = null) {
         { status: 413 });
     }
     cache = next;
-    const manifest = manifestFrom(all);
+    const manifest = await manifestFrom(all, config.metadataDirectory);
     stats.packageCount = all.length;
     stats.gameCount = manifest.games.length;
     stats.finishedAt = new Date().toISOString();

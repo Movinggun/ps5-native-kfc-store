@@ -44,6 +44,52 @@ function packageId(ref) {
     .digest("hex").slice(0, 24);
 }
 
+function firmwareParts(value) {
+  return typeof value === "string" && /^\d{1,2}(?:\.\d{1,3}){1,3}$/.test(value) ?
+    value.split(".").map(Number) : null;
+}
+
+function compareFirmware(a, b) {
+  const left = firmwareParts(a), right = firmwareParts(b);
+  if (!left || !right) return null;
+  for (let i = 0; i < Math.max(left.length, right.length); i++)
+    if ((left[i] || 0) !== (right[i] || 0))
+      return (left[i] || 0) < (right[i] || 0) ? -1 : 1;
+  return 0;
+}
+
+function filenameBackport(relativePath) {
+  const segments = String(relativePath || "").split(/[\\/]/).reverse();
+  let marked = false;
+  for (const name of segments) {
+    const prefix = /(?:^|[^a-z0-9])(?:backport(?:ed)?|bp)[\s._:\-\[(]*(?:to[\s._-]+)?(?:fw[\s._-]*)?(\d{1,2})\.(\d{2}|xx)(\+)?(?=$|[^a-z0-9])/i.exec(name);
+    const suffix = /(?:^|[^a-z0-9])(\d{1,2})\.(\d{2}|xx)(\+)?[\s._:-]+(?:backport(?:ed)?|bp)(?=$|[^a-z0-9])/i.exec(name);
+    const target = prefix || suffix;
+    if (target) return `${Number(target[1])}.${target[2].toLowerCase()}${target[3] || ""}`;
+    marked ||= /(?:^|[^a-z0-9])(?:backport(?:ed)?|bp)(?=$|[^a-z0-9])/i.test(name);
+  }
+  return marked ? "" : null;
+}
+
+function comparisonKey(pkg) {
+  if (!pkg.contentId || !pkg.version || !["PS4", "PS5"].includes(pkg.platform)) return "";
+  return JSON.stringify([pkg.platform, pkg.contentId.toUpperCase(), pkg.version.trim(), pkg.kind]);
+}
+
+function backportForPackage(pkg, official) {
+  const target = filenameBackport(pkg.file.file);
+  if (target !== null) {
+    const numeric = target.replace(/\+$/, "");
+    return { targetFirmware: target,
+      minimumFirmware: firmwareParts(numeric) ? numeric : "", source: "filename" };
+  }
+  if (pkg.packageType !== "fake" || !firmwareParts(pkg.minimumFirmware)) return null;
+  const reference = official.get(comparisonKey(pkg));
+  if (!reference || compareFirmware(pkg.minimumFirmware, reference) >= 0) return null;
+  return { targetFirmware: pkg.minimumFirmware,
+    minimumFirmware: pkg.minimumFirmware, source: "comparison" };
+}
+
 async function verifyInside(ref, directories) {
   const root = directories.get(ref.directory);
   const [realRoot, realFile] = await Promise.all([fsp.realpath(root), fsp.realpath(ref.full)]);
@@ -114,6 +160,11 @@ function createCatalog(config) {
         if (rawPackage.metadataStatus !== undefined &&
             !["parsed", "filename", "encrypted", "unsupported", "error"].includes(rawPackage.metadataStatus))
           invalid("Invalid package metadata status");
+        if (rawPackage.firstSeenAt !== undefined &&
+            (typeof rawPackage.firstSeenAt !== "string" ||
+             rawPackage.firstSeenAt.length > 40 ||
+             !Number.isFinite(Date.parse(rawPackage.firstSeenAt))))
+          invalid("Invalid package first seen time");
         const packageTitle = rawPackage.title ? string(rawPackage.title, "package title", 160) : title;
         const record = { id, kind: rawPackage.type, type: rawPackage.type,
           platform: packagePlatform, titleId, contentId, title: packageTitle,
@@ -122,6 +173,7 @@ function createCatalog(config) {
           ...(rawPackage.minimumFirmware ? { minimumFirmware: rawPackage.minimumFirmware } : {}),
           ...(rawPackage.packageType ? { packageType: rawPackage.packageType } : {}),
           ...(rawPackage.metadataStatus ? { metadataStatus: rawPackage.metadataStatus } : {}),
+          ...(rawPackage.firstSeenAt ? { firstSeenAt: rawPackage.firstSeenAt } : {}),
           description: game.description, file, gameId: raw.id };
         packages.set(id, record);
         game.packages.push(record);
@@ -131,11 +183,36 @@ function createCatalog(config) {
         if (rawPackage.type === "base" && !game.minimumFirmware && rawPackage.minimumFirmware)
           game.minimumFirmware = rawPackage.minimumFirmware;
       }
+      if (!game.titleId) game.titleId = game.packages[0].titleId;
+      const firstSeen = (game.base.length ? game.base : game.packages)
+        .map(pkg => pkg.firstSeenAt).filter(Boolean).sort();
+      const updates = game.updates.map(pkg => pkg.firstSeenAt).filter(Boolean).sort();
+      game.addedAt = firstSeen[0] || "";
+      game.hasUpdates = game.updates.length > 0;
+      game.updateAddedAt = updates.at(-1) || "";
       games.push(game);
     }
     // An empty scan is a normal first-run state while a user copies packages
     // into a configured folder. Store projection reports this separately.
     if (packages.size > 1000) invalid("Catalog supports at most 1000 packages");
+    const official = new Map();
+    for (const pkg of packages.values()) {
+      if (pkg.packageType !== "official" || !firmwareParts(pkg.minimumFirmware)) continue;
+      const key = comparisonKey(pkg);
+      if (!key) continue;
+      const prior = official.get(key);
+      if (!prior || compareFirmware(prior, pkg.minimumFirmware) > 0)
+        official.set(key, pkg.minimumFirmware);
+    }
+    for (const pkg of packages.values()) {
+      const backport = backportForPackage(pkg, official);
+      if (backport) pkg.backport = backport;
+    }
+    for (const game of games) {
+      const base = game.base.find(pkg => pkg.platform === game.platform && pkg.backport) ||
+        game.base.find(pkg => pkg.backport);
+      if (base) game.backport = base.backport;
+    }
     games.sort((a, b) => a.title.localeCompare(b.title));
     return { manifest: input, games, packages, artwork };
   }

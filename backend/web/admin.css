@@ -43,10 +43,15 @@ button:hover{background:#36517e}button:disabled{opacity:.45;cursor:not-allowed}
 .discovered-packages li{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:10px 0;border-bottom:1px solid #233755;overflow-wrap:anywhere}
 .discovered-packages li:last-child{border-bottom:0}.package-info{display:flex;flex-direction:column;gap:4px}.discovered-packages span{font-size:.83rem;color:#aabbd5}
 .edit-package{min-height:34px;padding:6px 12px}.package-editor{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px;width:100%;margin-top:8px;padding:14px;background:#15243e;border:1px solid #3a557c;border-radius:9px}
+.edit-game{margin:0 0 12px;min-height:34px;padding:6px 12px}.game-editor{margin-bottom:14px}.image-editor{display:grid;grid-template-columns:repeat(2,minmax(150px,1fr));gap:8px;grid-column:1/-1}
 .package-field{display:flex;flex-direction:column;gap:5px;font-size:.85rem;color:#d6e3f8}.package-field input,.package-field select{width:100%}
+.game-editor .package-field input[type=checkbox]{width:19px}
 .package-actions{display:flex;align-items:end;gap:8px;flex-wrap:wrap}.package-actions button{white-space:nowrap}.package-error{grid-column:1/-1;margin:0;color:#ffd5d9}
 .empty-catalog{margin:0;padding:18px;background:#0d182b;border-radius:10px}
 .actions,.move-buttons{display:flex;gap:8px;flex-wrap:wrap}.move-buttons button{padding:6px 10px;min-height:34px}
+.layout-history{margin:0 0 20px;padding:16px;background:#0d182b;border:1px solid #304465;border-radius:12px}
+.layout-history p{margin:12px 0}.history-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.history-actions select{min-width:200px}
 #status{padding:10px 14px;border-radius:9px;background:#1c2d4c;color:#cfe2ff;min-height:44px}
 #status.error{background:#482834;color:#ffd5d9}
 #tabs{display:grid;gap:16px}.tab-card{background:#16233a}.tab-header{border-bottom:1px solid #304465;padding-bottom:15px}
@@ -60,4 +65,4 @@ details[open] summary{margin-bottom:16px}summary{cursor:pointer;font-weight:650;
 .add-section{margin-top:16px}.preview{margin-top:24px}.preview-tab{margin-top:18px;border-top:1px solid #324562;padding-top:15px}
 .preview-section{padding:10px 0}.preview-section h4{margin:0 0 6px}.preview-section p{margin:0}
 @media(max-width:800px){.access-columns{grid-template-columns:1fr}}
-@media(max-width:650px){main{width:calc(100% - 20px);padding-top:24px}.auth,.workspace,.discovery,.access,.tab-card{padding:16px}.actions button{flex:1}.discovered-game summary{align-items:flex-start;flex-direction:column}}
+@media(max-width:650px){main{width:calc(100% - 20px);padding-top:24px}.auth,.workspace,.discovery,.access,.tab-card{padding:16px}.actions button{flex:1}.discovered-game summary{align-items:flex-start;flex-direction:column}.image-editor{grid-template-columns:1fr}}

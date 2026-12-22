@@ -89,9 +89,21 @@
         <div class="actions">
           <button id="add-tab" type="button" class="secondary">Add tab</button>
           <button id="preview" type="button" class="secondary">Preview</button>
-          <button id="publish" type="button" class="primary">Publish</button>
+          <button id="save-draft" type="button" class="secondary">Save draft</button>
+          <button id="publish" type="button" class="primary">Publish to current Store</button>
         </div>
       </div>
+      <details class="layout-history">
+        <summary>Previous layouts and older clients</summary>
+        <p>Restore a published layout if a change did not work. The current draft
+          stays saved separately.</p>
+        <div class="history-actions">
+          <label for="history-revision">Published revision</label>
+          <select id="history-revision"></select>
+          <button id="restore-layout" type="button" class="secondary">Restore revision</button>
+          <button id="publish-legacy" type="button" class="secondary">Publish draft to older Store clients</button>
+        </div>
+      </details>
       <div id="tabs"></div>
       <section id="preview-panel" class="preview" hidden>
         <h2>Preview</h2>

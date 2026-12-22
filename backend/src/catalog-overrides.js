@@ -150,6 +150,14 @@ function applyScanOverrides(discoveredManifest, gameOverrides = {}, packageOverr
     const game = { id, title: items[0].package.title || source.title,
       platform: source.platform,
       packages: items.map(item => item.package) };
+    const firstSeen = (items.some(item => item.package.type === "base") ?
+      items.filter(item => item.package.type === "base") : items)
+      .map(item => item.package.firstSeenAt).filter(Boolean).sort();
+    const updates = items.filter(item => item.package.type === "update")
+      .map(item => item.package.firstSeenAt).filter(Boolean).sort();
+    game.addedAt = firstSeen[0] || "";
+    game.hasUpdates = items.some(item => item.package.type === "update");
+    game.updateAddedAt = updates.at(-1) || "";
     if (Object.hasOwn(source, "description")) game.description = source.description;
     if (Array.isArray(source.genres)) game.genres = [...source.genres];
     for (const kind of ["cover", "hero"])

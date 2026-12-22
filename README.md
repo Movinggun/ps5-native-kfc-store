@@ -12,7 +12,7 @@ console firmware are included or distributed. Supply only content you are
 authorized to use.** The screenshots below are captures of the interface and
 contain illustrative cover art; they are not media supplied for hosting.
 
-This is a **v0.1.2 preview**. The client has been observed on firmware
+This is a **v0.1.3 preview**. The client has been observed on firmware
 **13.20** only. The new public backend and client have not yet been tested
 together on a console, and other firmware versions are unverified.
 
@@ -35,6 +35,10 @@ Youtube Demo: https://www.youtube.com/watch?v=fvehGI8kflM
   metadata and artwork, and groups base games, updates, and add-ons.
 - Lets an administrator rescan folders and correct a package's name, type, or
   game grouping when its metadata needs adjustment.
+- Supports optional, operator-supplied game notes and cover or hero art in a
+  configurable metadata folder, plus game title and visibility edits.
+- Saves layout drafts separately from the published Store and keeps revision
+  history for restoring earlier layouts.
 - Provides browser controls for console approval, download speeds, permissions,
   and groups.
 

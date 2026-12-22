@@ -85,15 +85,23 @@ function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
   const generatedArtworkDirectory = path.join(dataDirectory, "artwork");
   const artworkDirectories = directoryMap(input.artworkDirectories ?? [],
     "artworkDirectories", base, 0);
-  if (artworkDirectories.has("scanned"))
-    configError("artworkDirectories ID scanned is reserved for extracted PKG artwork");
+  if (artworkDirectories.has("scanned") || artworkDirectories.has("metadata"))
+    configError("artworkDirectories IDs scanned and metadata are reserved");
   artworkDirectories.set("scanned", generatedArtworkDirectory);
+  let metadataDirectory = null;
+  if (input.metadataDirectory !== undefined && input.metadataDirectory !== null) {
+    if (typeof input.metadataDirectory !== "string" || !input.metadataDirectory.trim())
+      configError("metadataDirectory must be a non-empty path");
+    metadataDirectory = path.resolve(base, input.metadataDirectory);
+    artworkDirectories.set("metadata", metadataDirectory);
+  }
   return {
     host, port, origin: origin.origin, adminToken,
     dataDirectory,
     catalogFile: path.resolve(base, input.catalogFile),
     packageDirectories: directoryMap(input.packageDirectories, "packageDirectories", base),
-    artworkDirectories, generatedArtworkDirectory, scan: scanConfig(input.scan),
+    artworkDirectories, generatedArtworkDirectory, metadataDirectory,
+    scan: scanConfig(input.scan),
     autoApproveConsoles: input.autoApproveConsoles,
     defaultSpeedLimitMbps: speed
   };

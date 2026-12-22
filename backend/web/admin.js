@@ -4,11 +4,17 @@
   const $ = id => document.getElementById(id);
   let token = "";
   let revision = 0;
+  let draftRevision = 0;
+  let draftSaved = true;
   let layout = null;
   let products = [];
   let idCounter = 0;
   let scanAvailable = false;
   let scanBusy = false;
+  let catalogSnapshot = null;
+  let detectedCatalog = null;
+  let catalogRevision = 0;
+  let artworkRoots = [];
   let consoles = [];
   let groups = [];
   let groupDrafts = [];
@@ -128,7 +134,134 @@
     });
     return editor;
   }
+  function gameEditor(game, editButton) {
+    const editor = node("form", "package-editor game-editor");
+    editor.hidden = true;
+    const field = (label, input) => {
+      const wrapper = node("label", "package-field");
+      wrapper.append(node("span", "", label), input);
+      return wrapper;
+    };
+    const title = node("input");
+    title.type = "text";
+    title.required = true;
+    title.maxLength = 200;
+    title.value = game.title || "";
+    const description = node("textarea");
+    description.maxLength = 5000;
+    description.value = game.description || "";
+    const genres = node("input");
+    genres.type = "text";
+    genres.maxLength = 1600;
+    genres.value = Array.isArray(game.genres) ? game.genres.join(", ") : "";
+    const hidden = node("input");
+    hidden.type = "checkbox";
+    hidden.checked = game.hidden === true;
+    const imageField = (kind, current) => {
+      const wrapper = node("div", "image-editor");
+      const directory = node("select");
+      for (const root of artworkRoots) {
+        const option = node("option", "", root);
+        option.value = root;
+        directory.append(option);
+      }
+      if (current?.directory && !artworkRoots.includes(current.directory)) {
+        const option = node("option", "", current.directory);
+        option.value = current.directory;
+        directory.append(option);
+      }
+      directory.value = current?.directory ||
+        (artworkRoots.includes("metadata") ? "metadata" : artworkRoots[0] || "");
+      const file = node("input");
+      file.type = "text";
+      file.maxLength = 1024;
+      file.placeholder = `Optional ${kind} image file`;
+      file.value = current?.file || current?.path || "";
+      wrapper.append(field(`${kind[0].toUpperCase() + kind.slice(1)} artwork folder`, directory),
+        field(`${kind[0].toUpperCase() + kind.slice(1)} image file`, file));
+      return { wrapper, directory, file };
+    };
+    const cover = imageField("cover", game.cover);
+    const hero = imageField("hero", game.hero);
+    const visibility = node("label", "package-field inline");
+    visibility.append(hidden, node("span", "", "Hide this game from the Store"));
+    const actions = node("div", "package-actions");
+    const save = node("button", "primary", "Save game");
+    save.type = "submit";
+    const reset = button("Use detected details", () => {
+      const detected = detectedCatalog?.games?.find(item => item.id === game.id);
+      if (!detected) return;
+      title.value = detected.title || "";
+      description.value = detected.description || "";
+      genres.value = Array.isArray(detected.genres) ? detected.genres.join(", ") : "";
+      hidden.checked = detected.hidden === true;
+      for (const [kind, inputs] of [["cover", cover], ["hero", hero]]) {
+        inputs.directory.value = detected[kind]?.directory ||
+          (artworkRoots.includes("metadata") ? "metadata" : artworkRoots[0] || "");
+        inputs.file.value = detected[kind]?.file || detected[kind]?.path || "";
+      }
+    }, "secondary");
+    reset.disabled = !detectedCatalog;
+    const cancel = button("Cancel", () => {
+      editor.hidden = true;
+      editButton.hidden = false;
+    }, "secondary");
+    actions.append(save, reset, cancel);
+    const message = node("p", "package-error");
+    message.setAttribute("role", "alert");
+    editor.append(field("Game title", title), field("Description", description),
+      field("Genres (comma separated)", genres), cover.wrapper, hero.wrapper,
+      visibility, actions, message);
+    editor.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (!catalogSnapshot) return;
+      const edited = JSON.parse(JSON.stringify(catalogSnapshot));
+      const target = edited.games.find(item => item.id === game.id);
+      if (!target) { message.textContent = "This game changed. Refresh the catalog."; return; }
+      const detected = detectedCatalog?.games?.find(item => item.id === game.id);
+      const assign = (key, value) => {
+        const baseline = detected?.[key];
+        if (detected && (JSON.stringify(value) === JSON.stringify(baseline) ||
+            (value === null || value === false || value === "" ||
+             Array.isArray(value) && !value.length) && baseline === undefined))
+          delete target[key];
+        else target[key] = value;
+      };
+      const genreList = genres.value.split(",").map(value => value.trim()).filter(Boolean);
+      if (genreList.length > 20 || genreList.some(value => value.length > 80)) {
+        message.textContent = "Use at most 20 genres, each under 80 characters.";
+        return;
+      }
+      assign("title", title.value.trim());
+      assign("description", description.value.trim().replace(/\s+/g, " "));
+      assign("genres", genreList);
+      assign("hidden", hidden.checked);
+      for (const [kind, inputs] of [["cover", cover], ["hero", hero]]) {
+        const file = inputs.file.value.trim();
+        assign(kind, file ? { directory: inputs.directory.value, file } : null);
+      }
+      save.disabled = true;
+      message.textContent = "Saving game…";
+      try {
+        await api("/api/admin/catalog", "PUT", { revision: catalogRevision, catalog: edited });
+        await loadDiscovery();
+        try {
+          const latest = await api("/api/admin/native-store/layout-v2/active");
+          products = latest.products;
+          render();
+        } catch { /* The game edit is saved even if the layout cannot refresh. */ }
+        $("discovery-message").textContent = "Game updated. The next Store catalog refresh will include the change.";
+      } catch (cause) {
+        message.textContent = cause.message;
+      } finally { save.disabled = false; }
+    });
+    return editor;
+  }
   function renderDiscoveredCatalog(data) {
+    catalogSnapshot = data.catalog;
+    detectedCatalog = data.detected;
+    catalogRevision = data.revision;
+    artworkRoots = Array.isArray(data.artworkRoots) ? data.artworkRoots : [];
     const games = Array.isArray(data.catalog?.games) ? data.catalog.games : [];
     const packageCount = games.reduce((total, game) =>
       total + (Array.isArray(game.packages) ? game.packages.length : 0), 0);
@@ -147,9 +280,15 @@
       item.open = openGames.has(game.id);
       const summary = node("summary");
       const count = Array.isArray(game.packages) ? game.packages.length : 0;
-      summary.append(node("strong", "", game.title || game.id || "Untitled game"),
+      summary.append(node("strong", "", `${game.title || game.id || "Untitled game"}${game.hidden ? " (hidden)" : ""}`),
         node("span", "", `${game.platform || "Unknown"} · ${game.id || ""} · ${count} ${count === 1 ? "package" : "packages"}`));
       item.append(summary);
+      const editGame = button("Edit game details", () => {
+        gameForm.hidden = false;
+        editGame.hidden = true;
+      }, "secondary edit-game");
+      const gameForm = gameEditor(game, editGame);
+      item.append(editGame, gameForm);
       const list = node("ul", "discovered-packages");
       for (const pkg of game.packages || []) {
         const row = node("li");
@@ -383,7 +522,10 @@
       $("groups-message").textContent = cause.message;
     } finally { save.disabled = false; }
   }
-  function dirty() { status("Unpublished changes. Preview, then publish when ready."); }
+  function dirty() {
+    draftSaved = false;
+    status("Unsaved changes. Preview, then save the draft before publishing.");
+  }
   function move(items, index, offset) {
     const target = index + offset;
     if (target < 0 || target >= items.length) return;
@@ -526,7 +668,7 @@
     return card;
   }
   function render() {
-    $("revision").textContent = `Published revision ${revision} · ${products.length} products`;
+    $("revision").textContent = `Published revision ${revision} · Draft ${draftRevision} · ${products.length} products`;
     const root = $("tabs"); root.replaceChildren();
     layout.tabs.forEach((tab, index) => {
       const card = node("article", "tab-card");
@@ -552,18 +694,36 @@
       root.append(card);
     });
   }
+  async function loadHistory() {
+    const data = await api("/api/admin/native-store/layout-v2/active/history");
+    const list = $("history-revision");
+    list.replaceChildren();
+    for (const item of data.items) {
+      const option = node("option", "", `Revision ${item.revision}${item.updatedAt ?
+        ` · ${new Date(item.updatedAt).toLocaleString()}` : " · original"}`);
+      option.value = String(item.revision);
+      list.append(option);
+    }
+    $("restore-layout").disabled = !data.items.length;
+  }
   async function load() {
     const supplied = $("token").value.trim();
     if (supplied) token = supplied;
     if (!token) return status("Enter an administrator token.", true);
     try {
-      const data = await api("/api/admin/native-store/layout-v2/active");
-      layout = structuredClone(data.layout); revision = data.revision;
-      products = data.products;
+      const [active, draft] = await Promise.all([
+        api("/api/admin/native-store/layout-v2/active"),
+        api("/api/admin/native-store/layout-v2/draft")]);
+      layout = structuredClone(draft.layout);
+      revision = active.revision;
+      draftRevision = draft.revision;
+      draftSaved = true;
+      products = draft.products;
       $("token").value = "";
       $("workspace").hidden = false;
       $("preview-panel").hidden = true;
-      render(); status("Editor loaded. Changes are local until you publish.");
+      render(); status("Editor loaded. Changes are local until you save the draft.");
+      void loadHistory().catch(cause => status(cause.message, true));
       void loadDiscovery();
       void loadAccess();
     } catch (cause) { status(cause.message, true); }
@@ -571,7 +731,7 @@
   async function preview() {
     if (!layout) return;
     try {
-      const data = await api("/api/admin/native-store/layout-v2/active/preview",
+      const data = await api("/api/admin/native-store/layout-v2/draft/preview",
         "POST", { layout });
       const root = $("preview-tabs"); root.replaceChildren();
       for (const tab of data.tabs) {
@@ -588,19 +748,67 @@
       }
       $("preview-panel").hidden = false;
       status(data.nativeCompatibility?.supported ?
-        `Preview fits the Store (${data.bytes} bytes). Publish to update it.` :
-        `Draft saved for editing. ${data.nativeCompatibility?.reason || "This layout does not fit the current Store."}`,
+        `Preview fits the Store${data.bytes === null ? "" : ` (${data.bytes} bytes)`}. Save the draft, then publish.` :
+        `This layout cannot be published yet. ${data.nativeCompatibility?.reason || "It does not fit the current Store."}`,
         !data.nativeCompatibility?.supported);
+    } catch (cause) { status(cause.message, true); }
+  }
+  async function saveDraft() {
+    if (!layout) return;
+    const submitted = structuredClone(layout);
+    const submittedText = JSON.stringify(submitted);
+    draftSaved = false;
+    try {
+      const data = await api("/api/admin/native-store/layout-v2/draft",
+        "PUT", { revision: draftRevision, layout: submitted });
+      draftRevision = data.revision;
+      draftSaved = JSON.stringify(layout) === submittedText;
+      render();
+      if (!draftSaved) {
+        status(`Draft ${draftRevision} saved. You have newer unsaved changes; save again before publishing.`);
+        return;
+      }
+      status(data.nativeCompatibility?.supported ?
+        `Draft ${draftRevision} saved. Publish when ready.` :
+        `Draft ${draftRevision} saved, but cannot publish yet: ${data.nativeCompatibility?.reason || "Layout does not fit the Store."}`,
+      !data.nativeCompatibility?.supported);
     } catch (cause) { status(cause.message, true); }
   }
   async function publish() {
     if (!layout) return;
+    if (!draftSaved) return status("Save the draft before publishing.", true);
     try {
-      const data = await api("/api/admin/native-store/layout-v2/active",
-        "PUT", { activeRevision: revision, layout });
+      const data = await api("/api/admin/native-store/layout-v2/active/publish",
+        "POST", { activeRevision: revision, draftRevision });
       revision = data.revision;
       render();
       status(`Published revision ${revision}. Reopen the Store to see it.`);
+      void loadHistory().catch(cause => status(cause.message, true));
+    } catch (cause) { status(cause.message, true); }
+  }
+  async function restoreLayout() {
+    const sourceRevision = Number($("history-revision").value);
+    if (!Number.isInteger(sourceRevision) || !$("history-revision").value)
+      return status("Choose a published revision to restore.", true);
+    try {
+      const data = await api("/api/admin/native-store/layout-v2/active/rollback",
+        "POST", { activeRevision: revision, sourceRevision });
+      revision = data.revision;
+      layout = structuredClone(data.layout);
+      draftSaved = false;
+      render();
+      status(`Restored revision ${sourceRevision} as published revision ${revision}. Save it as a draft to edit further.`);
+      void loadHistory().catch(cause => status(cause.message, true));
+    } catch (cause) { status(cause.message, true); }
+  }
+  async function publishLegacy() {
+    if (!layout) return;
+    if (!draftSaved) return status("Save the draft before publishing.", true);
+    try {
+      const native = await api("/api/admin/native-store/layout");
+      const data = await api("/api/admin/native-store/layout-v2/draft/publish",
+        "POST", { draftRevision, nativeRevision: native.revision });
+      status(`Published revision ${data.revision} for older Store clients.`);
     } catch (cause) { status(cause.message, true); }
   }
 
@@ -610,7 +818,10 @@
   });
   $("add-tab").addEventListener("click", addTab);
   $("preview").addEventListener("click", preview);
+  $("save-draft").addEventListener("click", saveDraft);
   $("publish").addEventListener("click", publish);
+  $("restore-layout").addEventListener("click", restoreLayout);
+  $("publish-legacy").addEventListener("click", publishLegacy);
   $("rescan").addEventListener("click", rescan);
   $("refresh-access").addEventListener("click", loadAccess);
   $("add-group").addEventListener("click", addGroup);

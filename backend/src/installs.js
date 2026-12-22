@@ -157,7 +157,11 @@ function createInstalls(state, catalog, config) {
     const claim = claims(ticket);
     if (!claim || claim.p !== packageId) bad("Invalid or expired package ticket", 403);
     const owner = ownerById(claim.u);
-    const row = state.read().jobs[claim.j];
+    // State updates replace the whole in-memory object. A second queued install
+    // or an admin change can therefore replace this job while a transfer runs.
+    const jobId = claim.j;
+    const currentRow = () => state.read().jobs[jobId];
+    let row = currentRow();
     if (!owner || !owner.approved || owner.revoked ||
         !owner.permissions.includes("package.download") ||
         !row || row.ownerId !== claim.u || row.packageId !== packageId ||
@@ -168,11 +172,17 @@ function createInstalls(state, catalog, config) {
     let media;
     try { media = await verifyInside(pkg.file, config.packageDirectories); }
     catch {
-      row.phase = "failed";
-      row.error = "Package file is unavailable";
+      row = currentRow();
+      if (row && row.phase !== "canceled") {
+        row.phase = "failed";
+        row.error = "Package file is unavailable";
+      }
       state.save();
-      bad(row.error, 503);
+      bad("Package file is unavailable", 503);
     }
+    row = currentRow();
+    if (!row || row.phase === "canceled" || row.phase === "failed")
+      bad("Package ticket is unavailable", 403);
     if (media.stat.size !== row.total || media.stat.mtimeMs !== row.mtimeMs) {
       row.phase = "failed";
       row.error = "Package changed since ticket was issued";
@@ -209,17 +219,18 @@ function createInstalls(state, catalog, config) {
         res.write(chunk, writeError => {
           if (writeError || res.destroyed)
             return callback(writeError || new Error("Client disconnected"));
-          try { record(row.id, offset, chunk.length); offset += chunk.length; callback(); }
+          try { record(jobId, offset, chunk.length); offset += chunk.length; callback(); }
           catch (cause) { callback(cause); }
         });
       }, callback);
     } });
     const disconnected = () => {
       if (!res.writableFinished) {
-        if (row.phase !== "canceled" && row.phase !== "failed") {
-          row.phase = "downloading";
-          row.stalled = true;
-          row.error = "Transfer interrupted; the client can resume";
+        const current = currentRow();
+        if (current && current.phase !== "canceled" && current.phase !== "failed") {
+          current.phase = "downloading";
+          current.stalled = true;
+          current.error = "Transfer interrupted; the client can resume";
           state.save();
         }
         sink.destroy(new Error("Client disconnected"));
@@ -239,29 +250,33 @@ function createInstalls(state, catalog, config) {
       const flushed = finished(res);
       res.end();
       await flushed;
-      accountFinishedResponse(row);
-      row.stalled = false;
-      row.error = "";
+      const current = currentRow();
+      if (current) {
+        accountFinishedResponse(current);
+        current.stalled = false;
+        current.error = "";
+      }
     } catch (cause) {
-      if (row.phase !== "canceled") {
+      const current = currentRow();
+      if (current && current.phase !== "canceled") {
         if (sourceError) {
-          row.phase = "failed";
-          row.stalled = false;
-          row.error = "Package file could not be read";
+          current.phase = "failed";
+          current.stalled = false;
+          current.error = "Package file could not be read";
         } else {
           // Range requests can resume after a client disconnect. Preserve the
           // delivered byte ranges and surface a stalled transfer to the UI.
-          row.phase = "downloading";
-          row.stalled = true;
-          row.error = "Transfer interrupted; the client can resume";
+          current.phase = "downloading";
+          current.stalled = true;
+          current.error = "Transfer interrupted; the client can resume";
         }
       }
       throw cause;
     } finally {
       res.off("close", disconnected);
       state.save();
-      active.get(row.id)?.delete(res);
-      if (!active.get(row.id)?.size) active.delete(row.id);
+      active.get(jobId)?.delete(res);
+      if (!active.get(jobId)?.size) active.delete(jobId);
     }
   }
   return { start, job, list, cancel, serve };

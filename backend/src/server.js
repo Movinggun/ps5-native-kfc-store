@@ -184,17 +184,73 @@ function createApp(config) {
     return Object.values(state.read().jobs).some(job =>
       job.phase === "queued" || job.phase === "downloading");
   }
+  function currentV1(snapshot = state.read()) {
+    return snapshot.layoutV1 || defaultLayout();
+  }
+  function currentV2(snapshot = state.read()) {
+    return snapshot.layoutV2 || seedDraft(currentV1(snapshot));
+  }
+  function currentDraft(snapshot = state.read()) {
+    return snapshot.layoutV2Draft || currentV2(snapshot);
+  }
+  function publishLayout(kind, expectedRevision, layout) {
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 0)
+      error("A valid layout revision is required");
+    const v2 = kind === "v2";
+    const layoutKey = v2 ? "layoutV2" : "layoutV1";
+    const revisionKey = v2 ? "layoutV2Revision" : "layoutV1Revision";
+    const updatedKey = v2 ? "layoutV2UpdatedAt" : "layoutV1UpdatedAt";
+    const historyKey = v2 ? "layoutV2History" : "layoutV1History";
+    return state.update(data => {
+      if (data[revisionKey] !== expectedRevision)
+        error("Published layout changed; reload before publishing", 409);
+      const previous = v2 ? currentV2(data) : currentV1(data);
+      data[historyKey] = [{ revision: data[revisionKey],
+        updatedAt: data[updatedKey] || null, layout: previous },
+      ...(Array.isArray(data[historyKey]) ? data[historyKey] : [])].slice(0, 20);
+      data[layoutKey] = layout;
+      data[revisionKey] += 1;
+      data[updatedKey] = Date.now();
+      return { revision: data[revisionKey], updatedAt: data[updatedKey], layout };
+    });
+  }
+  function layoutHistory(kind) {
+    const snapshot = state.read();
+    const v2 = kind === "v2";
+    const items = snapshot[v2 ? "layoutV2History" : "layoutV1History"] || [];
+    return { currentRevision: snapshot[v2 ? "layoutV2Revision" : "layoutV1Revision"],
+      items: items.slice(0, 20).map(({ revision, updatedAt }) =>
+        ({ revision, updatedAt })) };
+  }
+  function previousLayout(kind, sourceRevision) {
+    if (!Number.isInteger(sourceRevision) || sourceRevision < 0)
+      error("A previous layout revision is required");
+    const items = state.read()[kind === "v2" ? "layoutV2History" : "layoutV1History"] || [];
+    const previous = items.find(item => item.revision === sourceRevision);
+    if (!previous) error("Previous layout revision not found", 404);
+    return previous.layout;
+  }
+  function saveDraft(expectedRevision, layout) {
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 0)
+      error("A valid draft revision is required");
+    return state.update(data => {
+      if (data.layoutV2DraftRevision !== expectedRevision)
+        error("Draft changed; reload before saving", 409);
+      data.layoutV2Draft = layout;
+      data.layoutV2DraftRevision += 1;
+      data.layoutV2DraftUpdatedAt = Date.now();
+      return { revision: data.layoutV2DraftRevision,
+        updatedAt: data.layoutV2DraftUpdatedAt, layout };
+    });
+  }
   async function refreshCatalog(force = false) {
     if (!scanner) error("Automatic package scanning is disabled", 409);
     if (refreshInFlight) return refreshInFlight;
     refreshInFlight = (async () => {
       const result = await scanner.scan({ force });
-      // A partial traversal can miss files that were already in the published
-      // catalog. Keep the entire last good snapshot until the next clean pass.
-      if (result.stats.unavailableRoots || result.stats.unreadableDirectories ||
-          result.stats.errors || result.stats.pending || result.stats.truncated)
-        return { ...result.stats, published: false, deferred: true,
-          revision: state.read().catalogRevision };
+      // The scanner carries forward prior records from unavailable folders,
+      // unreadable subfolders, and packages still settling. Publish ready
+      // additions from healthy folders without dropping those records.
       discoveredManifest = result.manifest;
       const next = applyScanOverrides(discoveredManifest,
         state.read().catalogOverrides || {}, state.read().packageOverrides || {});
@@ -324,7 +380,8 @@ function createApp(config) {
       res.writeHead(200, { "Content-Type": ext === ".png" ? "image/png" :
         ext === ".webp" ? "image/webp" : "image/jpeg",
         "Content-Length": media.stat.size,
-        "Cache-Control": ref.directory === "scanned" ? "no-store" : "public, max-age=3600" });
+        "Cache-Control": ref.directory === "scanned" || ref.directory === "metadata" ?
+          "no-store" : "public, max-age=3600" });
       return fs.createReadStream(media.full).pipe(res);
     }
     if (method === "GET" &&
@@ -357,7 +414,10 @@ function createApp(config) {
     }
     if (route === "/api/admin/catalog" && method === "GET")
       return send(res, 200, { revision: state.read().catalogRevision,
-        catalog: catalog.read().manifest });
+        catalog: catalog.read().manifest,
+        artworkRoots: [...config.artworkDirectories.keys()],
+        detected: scanner && discoveredManifest ?
+          applyScanOverrides(discoveredManifest, {}, state.read().packageOverrides || {}) : null });
     if (route === "/api/admin/catalog" && method === "PUT") {
       const input = await body(req);
       if (input.revision !== state.read().catalogRevision)
@@ -453,67 +513,126 @@ function createApp(config) {
       if (!result) error("Console not found", 404);
       return send(res, 200, { console: result });
     }
-    const products = catalog.read().packages.size ?
-      productsForEditor(projection({ headers: {} }, true).envelope.storeSafe) : [];
+    const storeSafe = catalog.read().packages.size ?
+      projection({ headers: {} }, true).envelope.storeSafe : null;
+    const products = storeSafe ? productsForEditor(storeSafe) : [];
     const ids = new Set(products.map(product => product.id));
+    const baseline = () => reconcileV1LayoutToCatalog(currentV1(), ids).layout;
+    function compatibleDraft(layout) {
+      try {
+        const compiled = compileDraftToNativeV1(layout, baseline(), ids);
+        const snapshot = storeSafe ? nativeV1Snapshot(storeSafe, compiled) : null;
+        return { nativeCompatibility: { supported: !storeSafe || !!snapshot,
+          reason: !storeSafe || snapshot ? "Fits the current Store views." :
+            "Layout exceeds the native Store limit." },
+        bytes: snapshot ? Buffer.byteLength(JSON.stringify(snapshot)) : null };
+      } catch (cause) {
+        return { nativeCompatibility: { supported: false, reason: cause.message },
+          bytes: null };
+      }
+    }
+    function requireCompatibleDraft(layout) {
+      const result = compatibleDraft(layout);
+      if (!result.nativeCompatibility.supported)
+        error(result.nativeCompatibility.reason,
+          result.nativeCompatibility.reason === "Layout exceeds the native Store limit." ?
+            413 : 409);
+    }
     if (route === "/api/admin/native-store/layout" && method === "GET") {
-      const layout = state.read().layoutV1 || defaultLayout();
+      const layout = currentV1();
       return send(res, 200, { revision: state.read().layoutV1Revision, layout,
+        updatedAt: state.read().layoutV1UpdatedAt || null,
         products, defaults: defaultLayout(), tabs: previewLayout(layout, products) });
+    }
+    if (route === "/api/admin/native-store/layout/history" && method === "GET")
+      return send(res, 200, layoutHistory("v1"));
+    if (route === "/api/admin/native-store/layout/preview" && method === "POST") {
+      const layout = validateLayout((await body(req)).layout, ids);
+      const snapshot = storeSafe ? nativeV1Snapshot(storeSafe, layout) : null;
+      if (storeSafe && !snapshot) error("Layout exceeds the native Store limit", 413);
+      return send(res, 200, { tabs: previewLayout(layout, products) });
+    }
+    if (route === "/api/admin/native-store/layout/rollback" && method === "POST") {
+      const input = await body(req);
+      const layout = reconcileV1LayoutToCatalog(
+        previousLayout("v1", input.sourceRevision), ids).layout;
+      if (storeSafe && !nativeV1Snapshot(storeSafe, layout))
+        error("Previous layout exceeds the native Store limit", 413);
+      return send(res, 200, publishLayout("v1", input.nativeRevision, layout));
     }
     if (route === "/api/admin/native-store/layout" && method === "PUT") {
       const input = await body(req);
-      if (input.revision !== state.read().layoutV1Revision)
-        error("Layout changed; reload before saving", 409);
       const layout = validateLayout(input.layout, ids);
-      if (!nativeV1Snapshot(projection({ headers: {} }, true).envelope.storeSafe, layout))
+      if (storeSafe && !nativeV1Snapshot(storeSafe, layout))
         error("Layout exceeds the native Store limit", 413);
-      const revision = state.update(data => {
-        data.layoutV1 = layout; return ++data.layoutV1Revision;
-      });
-      return send(res, 200, { revision, layout });
+      return send(res, 200, publishLayout("v1", input.revision, layout));
     }
     if (route === "/api/admin/native-store/layout-v2/active" && method === "GET") {
-      const layout = state.read().layoutV2 || seedDraft(defaultLayout());
+      const layout = currentV2();
       return send(res, 200, { revision: state.read().layoutV2Revision,
-        layout, products, tabs: previewDraft(layout, products) });
+        updatedAt: state.read().layoutV2UpdatedAt || null,
+        layout, products, tabs: previewDraft(layout, products),
+        missingProductIds: reconcileLayoutToCatalog(layout, ids).missingProductIds,
+        ...compatibleDraft(layout) });
     }
-    if (route === "/api/admin/native-store/layout-v2/active/preview" && method === "POST") {
+    if (route === "/api/admin/native-store/layout-v2/active/history" && method === "GET")
+      return send(res, 200, layoutHistory("v2"));
+    if (route === "/api/admin/native-store/layout-v2/draft" && method === "GET") {
+      const layout = currentDraft();
+      return send(res, 200, { revision: state.read().layoutV2DraftRevision,
+        updatedAt: state.read().layoutV2DraftUpdatedAt || null,
+        layout, products, tabs: previewDraft(layout, products),
+        missingProductIds: reconcileLayoutToCatalog(layout, ids).missingProductIds,
+        ...compatibleDraft(layout) });
+    }
+    if ((route === "/api/admin/native-store/layout-v2/draft/preview" ||
+        route === "/api/admin/native-store/layout-v2/active/preview") &&
+        method === "POST") {
       const input = await body(req);
       const layout = validateDraft(input.layout, ids);
-      const baseline = reconcileV1LayoutToCatalog(state.read().layoutV1 ||
-        defaultLayout(), ids).layout;
-      let snapshot;
-      let nativeCompatibility;
-      try {
-        const compatible = compileDraftToNativeV1(layout, baseline, ids);
-        snapshot = nativeV1Snapshot(projection({ headers: {} }, true).envelope.storeSafe,
-          compatible);
-        nativeCompatibility = snapshot ? { supported: true,
-          reason: "Fits the current Store views." } : { supported: false,
-          reason: "Layout exceeds the native Store limit." };
-      } catch (cause) {
-        nativeCompatibility = { supported: false, reason: cause.message };
-      }
       return send(res, 200, { tabs: previewDraft(layout, products),
-        nativeCompatibility,
-        bytes: snapshot ? Buffer.byteLength(JSON.stringify(snapshot)) : null,
+        ...compatibleDraft(layout),
         missingProductIds: reconcileLayoutToCatalog(layout, ids).missingProductIds });
+    }
+    if (route === "/api/admin/native-store/layout-v2/draft" && method === "PUT") {
+      const input = await body(req);
+      const layout = validateDraft(input.layout, ids);
+      return send(res, 200, { ...saveDraft(input.revision, layout),
+        ...compatibleDraft(layout) });
+    }
+    if (route === "/api/admin/native-store/layout-v2/draft/publish" && method === "POST") {
+      const input = await body(req);
+      if (input.draftRevision !== state.read().layoutV2DraftRevision)
+        error("Draft changed; reload before publishing", 409);
+      const layout = validateDraft(currentDraft(), ids);
+      const compiled = compileDraftToNativeV1(layout, baseline(), ids);
+      if (storeSafe && !nativeV1Snapshot(storeSafe, compiled))
+        error("Layout exceeds the native Store limit", 413);
+      return send(res, 200, { ...publishLayout("v1", input.nativeRevision, compiled),
+        nativeSupported: true });
+    }
+    if (route === "/api/admin/native-store/layout-v2/active/publish" && method === "POST") {
+      const input = await body(req);
+      if (input.draftRevision !== state.read().layoutV2DraftRevision)
+        error("Draft changed; reload before publishing", 409);
+      const layout = validateDraft(currentDraft(), ids);
+      requireCompatibleDraft(layout);
+      const saved = publishLayout("v2", input.activeRevision, layout);
+      return send(res, 200, { ...saved, tabs: previewDraft(layout, products) });
+    }
+    if (route === "/api/admin/native-store/layout-v2/active/rollback" && method === "POST") {
+      const input = await body(req);
+      const layout = validateDraft(previousLayout("v2", input.sourceRevision), ids);
+      requireCompatibleDraft(layout);
+      const saved = publishLayout("v2", input.activeRevision, layout);
+      return send(res, 200, { ...saved, tabs: previewDraft(layout, products) });
     }
     if (route === "/api/admin/native-store/layout-v2/active" && method === "PUT") {
       const input = await body(req);
-      if (input.activeRevision !== state.read().layoutV2Revision)
-        error("Active layout changed; reload before publishing", 409);
       const layout = validateDraft(input.layout, ids);
-      const baseline = reconcileV1LayoutToCatalog(state.read().layoutV1 ||
-        defaultLayout(), ids).layout;
-      const compatible = compileDraftToNativeV1(layout, baseline, ids);
-      if (!nativeV1Snapshot(projection({ headers: {} }, true).envelope.storeSafe,
-        compatible)) error("Layout exceeds the native Store limit", 413);
-      const revision = state.update(data => {
-        data.layoutV2 = layout; return ++data.layoutV2Revision;
-      });
-      return send(res, 200, { revision, layout, tabs: previewDraft(layout, products) });
+      requireCompatibleDraft(layout);
+      const saved = publishLayout("v2", input.activeRevision, layout);
+      return send(res, 200, { ...saved, tabs: previewDraft(layout, products) });
     }
     error("Not found", 404);
   }

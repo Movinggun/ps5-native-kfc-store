@@ -1,6 +1,6 @@
 # Native PlayStation Store backend
 
-This v0.1.2 preview is a standalone, source-only LAN backend for the native
+This v0.1.3 preview is a standalone, source-only LAN backend for the native
 Store overlay. It serves a self-hosted game catalog, published tab and shelf
 layouts, console access, artwork, and signed package download URLs. It has no
 dependency on the KFC Shop app, its release updater, ELF repository, themes,
@@ -121,7 +121,8 @@ session.
 - A server reachable by the PS5 on your LAN. Keep the administrator token
   private; use HTTPS or a trusted LAN for administration.
 - Your own authorized `.pkg` files. Embedded package art is extracted
-  automatically. Custom artwork can be used with a manual catalog.
+  automatically. You can add optional local artwork and game notes without
+  editing the generated catalog.
 
 Copy `config.example.json` to `config.json`. The server creates `catalog.json`
 as its scan inventory; do not add it to Git. Edit `listen.host`,
@@ -131,6 +132,8 @@ loopback `publicOrigin` works only for local tests. Set
 relative to `config.json`. Each entry needs a unique `id`; it is used to keep
 package IDs stable when the server rescans. The scanner also searches nested
 folders, up to `scan.maxDepth` levels. You can leave `artworkDirectories` empty.
+`metadataDirectory` is an optional folder for your own game titles,
+descriptions, genres, and artwork.
 
 For example, the server's config might include:
 
@@ -138,6 +141,7 @@ For example, the server's config might include:
 {
   "packageDirectories": [{ "id": "main", "path": "/srv/store-packages" }],
   "artworkDirectories": [],
+  "metadataDirectory": "/srv/store-metadata",
   "scan": { "enabled": true, "intervalSeconds": 30,
     "settleSeconds": 60, "maxDepth": 10 }
 }
@@ -151,6 +155,22 @@ Metadata missing from a PKG is left blank; the server does not invent it.
 `intervalSeconds` is the time between routine scans. A file copied into a
 package folder can therefore take a little over one settle period plus one
 scan interval to appear.
+
+For optional local artwork, put files named after the game's title ID in
+`metadataDirectory`, such as `PPSA12345.cover.png` and
+`PPSA12345.hero.jpg`. PNG, JPG, JPEG, and WebP are supported. A matching
+`PPSA12345.json` can set `title`, `description`, and `genres`, for example
+`{"title":"My display title","genres":["Adventure"]}`. These files
+override embedded display metadata on the next scan; package identity and
+download paths still come from the PKG. Artwork files work without a JSON
+file. The admin's game overrides take priority over these local files. The
+scanner also records when each package first appeared and marks filename
+backports or matching lower-firmware variants in its catalog metadata.
+The private KFC deployment also has a curated official-art resolver and a
+campaign image renderer tied to its own game selection and media cache. Those
+deployment-specific assets and jobs are excluded here. Operator-supplied
+sidecar cover and hero files are the portable way to customize native Store
+artwork; no game images are bundled with the backend.
 
 Set a random administrator secret of at least 32 characters outside the repo.
 For example, in PowerShell:
@@ -173,7 +193,8 @@ To maintain a catalog by hand instead, set `scan.enabled` to `false`, copy
 package's real `titleId` and `contentId`; do not guess them. With automatic
 scanning enabled, `catalog.json` is generated inventory. Game presentation
 edits made through the administrator API survive rescans. The `/admin` page
-can correct package titles, types, and game grouping, as well as tab and shelf
+can correct package titles, types, and game grouping; edit game titles,
+descriptions, genres, visibility, and local artwork; and manage tab and shelf
 layouts. The example manual catalog references an `artwork` directory
 ID: add that directory to `artworkDirectories` or remove its `cover` field.
 
@@ -208,8 +229,10 @@ The published Store uses its existing five tabs and 35 section views; custom
 panel sizes and extra native views cannot be published in this release. Enter the
 admin token there. The page keeps it in memory only and clears it on reload.
 Select **Preview** to validate the layout and see visible products, then
-**Publish** to update the active revision. The page does not save a separate
-draft on the server; keep an external copy of a layout you are still editing.
+**Save draft**. Select **Publish to current Store** to update the active
+revision. The server keeps the draft separately from the published layout.
+Use the history list to restore an earlier published revision. Edits made
+after a draft is saved need another save before publishing.
 
 All `/api/admin/*` requests require `Authorization: Bearer <admin token>`.
 Read the current revision before updating; a stale revision returns HTTP 409.
@@ -224,10 +247,14 @@ Read the current revision before updating; a stale revision returns HTTP 409.
    identity and file fields remain controlled by PKG discovery. Use
    `PATCH /api/admin/packages/<package-id>` with `type`, `title`, or `gameId`
    to correct classification, naming, or grouping.
-3. `GET /api/admin/native-store/layout-v2/active` returns the current v2
-   layout, products, and revision. Edit `layout.tabs` and its sections, then
-   `PUT /api/admin/native-store/layout-v2/active` with
-   `{ "activeRevision": 0, "layout": { ... } }`.
+3. `GET /api/admin/native-store/layout-v2/draft` returns the saved draft,
+   products, and revision. Edit `layout.tabs` and its sections, then preview
+   with `POST /api/admin/native-store/layout-v2/draft/preview` and save with
+   `PUT /api/admin/native-store/layout-v2/draft`. Publish the saved draft with
+   `POST /api/admin/native-store/layout-v2/active/publish`. The active layout
+   has a separate revision and `GET .../active/history` and
+   `POST .../active/rollback` restore earlier published layouts. The editor
+   handles these calls for you.
 4. `GET /api/admin/consoles` lists console IDs and access. Send
    `PATCH /api/admin/consoles/<console-id>` with fields such as
    `{ "approved": true, "speedLimitMbps": 20 }`.
@@ -257,7 +284,7 @@ source revision.
 | `GET/HEAD /api/packages/:id/tickets/:ticket/file.pkg` | Authenticated by the signed URL; supports Range |
 | `GET /api/installs` and `GET /api/installs/:id` | Transfer status for the Store queue |
 | `POST /api/installs/:id/cancel` | Cancel a queued or transferring ticket |
-| `GET /api/store/saved` | Saved product snapshot (empty in this export) |
+| `GET /api/store/saved` | Saved product snapshot (empty in this console-ID-only backend) |
 
 `GET /api/store/preview` has exactly the guest envelope
 `{version, installEnabled, storeSafe}`. `GET /api/store/projection` has exactly
@@ -266,6 +293,11 @@ source revision.
 server compiles a published v2 editor revision into that field for a layout-2
 request; it does not send synthetic v2 geometry to the console. Category pages contain 20 products each,
 including the final short page. These details match the native broker parser.
+
+The saved-products page currently remains empty. The full KFC backend ties
+saved items to a human account; this backend uses console IDs. The console's
+scoped bearer does not allow saved-item writes until a verified native press
+flow exists.
 
 ## Release preparation
 
@@ -283,7 +315,7 @@ working installation while scanning the source files. To inspect an exported
 release directory strictly, run
 `node scripts/check-release.js --release-dir /path/to/export`.
 Run `npm run release:source` to build a deterministic, source-only
-`native-store-public-v0.1.2.tar.gz` and adjacent SHA-256 file in the workspace
+`native-store-public-v0.1.3.tar.gz` and adjacent SHA-256 file in the workspace
 `releases/` directory. The archive is assembled from an explicit allowlist and
 is not uploaded to GitHub or npm by this command.
 Before any release, review the staged file list and search it for addresses,

@@ -1,0 +1,8 @@
+config.json
+catalog.json
+data/
+media/
+node_modules/
+/test/
+*.log
+*.pkg

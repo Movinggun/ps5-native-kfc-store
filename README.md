@@ -60,4 +60,3 @@ Node.js standard library modules. The companion client is built with the
 licenses are described in the [backend notices](backend/NOTICE.md) and
 [client documentation](client/README.md). No games, PKGs, or firmware are
 part of this source repository.
-

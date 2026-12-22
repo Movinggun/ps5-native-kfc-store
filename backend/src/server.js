@@ -1,0 +1,341 @@
+"use strict";
+
+const http = require("node:http");
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { loadConfig } = require("./config");
+const { createState } = require("./state");
+const { createCatalog, verifyInside } = require("./catalog");
+const { createAuth } = require("./auth");
+const { createInstalls } = require("./installs");
+const { storeProjection, guestStoreProjection, nativeV1Snapshot } = require("./store-projection");
+const { defaultLayout, validateLayout, reconcileV1LayoutToCatalog,
+  productsForEditor, previewLayout } = require("./native-store-layout");
+const { seedDraft, validateDraft, reconcileLayoutToCatalog, previewDraft } =
+  require("./native-store-layout-v2");
+
+function error(message, status = 400) {
+  throw Object.assign(new Error(message), { status });
+}
+function send(res, status, value, extra = {}) {
+  const bytes = Buffer.from(JSON.stringify(value));
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": bytes.length, "Cache-Control": "no-store", ...extra });
+  res.end(bytes);
+}
+function bearer(req) {
+  const match = /^Bearer ([A-Za-z0-9_-]+)$/.exec(req.headers.authorization || "");
+  return match?.[1] || "";
+}
+async function body(req) {
+  let size = 0; const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 1024 * 1024) error("Request body too large", 413);
+    chunks.push(chunk);
+  }
+  if (!size) return {};
+  let value;
+  try { value = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  catch { error("Invalid JSON"); }
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    error("Expected a JSON object");
+  return value;
+}
+function requireEmpty(value) {
+  if (Object.keys(value).length) error("This request takes no fields");
+}
+function publicGames(games) {
+  return games.map(game => {
+    const clean = { ...game, packages: game.packages.map(publicPackage),
+      base: game.base.map(publicPackage), updates: game.updates.map(publicPackage),
+      dlc: game.dlc.map(publicPackage) };
+    return clean;
+  });
+}
+function publicPackage(pkg) {
+  const { file, gameId, ...publicRecord } = pkg;
+  return publicRecord;
+}
+
+function createApp(config) {
+  const state = createState(config.dataDirectory);
+  const catalog = createCatalog(config);
+  catalog.load();
+  const auth = createAuth(state, config);
+  const installs = createInstalls(state, catalog, config);
+
+  function requireConsole(req, permission = "catalog.read") {
+    const user = auth.authenticate(bearer(req), permission);
+    if (!user) error("Authentication required", 401);
+    return user;
+  }
+  function requireAdmin(req) {
+    if (!auth.admin(bearer(req))) error("Admin authentication required", 401);
+  }
+  function projection(req, paired, source = catalog.read()) {
+    const games = publicGames(source.games);
+    const envelope = paired ? storeProjection(games, config.origin) :
+      guestStoreProjection(games, config.origin);
+    const version = req.headers["x-kfc-native-layout"];
+    const ids = new Set(productsForEditor(envelope.storeSafe).map(product => product.id));
+    let revision;
+    if (version === "1") {
+      const layout = reconcileV1LayoutToCatalog(state.read().layoutV1 || defaultLayout(), ids).layout;
+      const safe = nativeV1Snapshot(envelope.storeSafe, layout);
+      if (!safe) error("Catalog and layout exceed the native Store limit", 413);
+      envelope.storeSafe = safe;
+      revision = state.read().layoutV1Revision;
+    } else if (version === "2") {
+      const source = state.read().layoutV2 || seedDraft(defaultLayout());
+      const layout = reconcileLayoutToCatalog(source, ids).layout;
+      const safe = { ...envelope.storeSafe, nativeStoreLayoutV2: layout };
+      if (Buffer.byteLength(JSON.stringify(safe)) > 128 * 1024)
+        error("Catalog and layout exceed the native Store v2 limit", 413);
+      envelope.storeSafe = safe;
+      revision = state.read().layoutV2Revision;
+    }
+    return { envelope, revision };
+  }
+  // A catalog that fits the manifest limit may still exceed the console's
+  // smaller visual transport. Refuse it at startup and before publication.
+  projection({ headers: { "x-kfc-native-layout": "2" } }, true);
+
+  async function handle(req, res) {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    const url = new URL(req.url, "http://localhost");
+    const route = url.pathname;
+    const method = req.method;
+    if (route === "/api/health" && method === "GET")
+      return send(res, 200, { ok: true, games: catalog.read().games.length,
+        packages: catalog.read().packages.size });
+    if (route === "/api/store/console/start" && method === "POST") {
+      if (url.search) error("Console start takes no query");
+      requireEmpty(await body(req));
+      return send(res, 201, auth.start(req.socket.remoteAddress));
+    }
+    if (route === "/api/store/console/poll" && method === "POST") {
+      if (url.search) error("Console poll takes no query");
+      const input = await body(req);
+      if (Object.keys(input).some(key => key !== "consoleId" && key !== "consoleSecret"))
+        error("Console poll accepts only consoleId and consoleSecret");
+      const result = auth.poll(input.consoleId, input.consoleSecret);
+      if (!result) error("Console identity not found", 404);
+      return send(res, 200, result);
+    }
+    if (route === "/api/store/preview" && method === "GET") {
+      if (url.search) error("Store preview takes no query");
+      const { envelope, revision } = projection(req, false);
+      return send(res, 200, envelope, revision === undefined ? {} :
+        { "X-KFC-Layout-Revision": String(revision), Vary: "X-KFC-Native-Layout" });
+    }
+    if (route === "/api/store/projection" && method === "GET") {
+      requireConsole(req);
+      if (url.search) error("Store projection takes no query");
+      const { envelope, revision } = projection(req, true);
+      return send(res, 200, envelope, revision === undefined ? {} :
+        { "X-KFC-Layout-Revision": String(revision), Vary: "X-KFC-Native-Layout" });
+    }
+    if (route === "/api/auth/me" && method === "GET") {
+      const user = requireConsole(req);
+      const current = auth.consoleById(user.consoleId);
+      return send(res, 200, { user: { id: user.consoleId,
+        username: `console_${user.consoleId.replace(/-/g, "")}`,
+        permissions: current.permissions, disabled: false } });
+    }
+    if (route === "/api/catalog" && method === "GET") {
+      requireConsole(req);
+      const page = Number(url.searchParams.get("page") || 1);
+      const pageSize = Number(url.searchParams.get("limit") || 200);
+      if (!Number.isSafeInteger(page) || page < 1 || page > 2000 ||
+          !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500)
+        error("Invalid catalog page or limit");
+      const all = publicGames(catalog.read().games);
+      const games = all.slice((page - 1) * pageSize, page * pageSize);
+      return send(res, 200, { games, items: games, total: all.length, page, pageSize });
+    }
+    if (route === "/api/store/saved" && method === "GET") {
+      requireConsole(req);
+      return send(res, 200, { items: [] });
+    }
+    const installMatch = /^\/api\/packages\/([a-f0-9]{24})\/install-v2$/.exec(route);
+    if (installMatch && method === "POST") {
+      const owner = requireConsole(req, "package.download");
+      requireEmpty(await body(req));
+      return send(res, 200, await installs.start(installMatch[1], owner));
+    }
+    const ticketMatch = /^\/api\/packages\/([a-f0-9]{24})\/tickets\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\/file\.pkg$/.exec(route);
+    if (ticketMatch && (method === "GET" || method === "HEAD"))
+      return installs.serve(req, res, ticketMatch[1], ticketMatch[2],
+        id => auth.consoleById(id));
+    if (route === "/api/installs" && method === "GET") {
+      const owner = requireConsole(req, "package.download");
+      return send(res, 200, { items: installs.list(owner), online: true });
+    }
+    const jobMatch = /^\/api\/installs\/([a-f0-9-]{36})$/.exec(route);
+    if (jobMatch && method === "GET") {
+      const job = installs.job(jobMatch[1], requireConsole(req, "package.download"));
+      if (!job) error("Install job not found", 404);
+      return send(res, 200, { job });
+    }
+    const cancelMatch = /^\/api\/installs\/([a-f0-9-]{36})\/cancel$/.exec(route);
+    if (cancelMatch && method === "POST") {
+      const owner = requireConsole(req, "package.download");
+      requireEmpty(await body(req));
+      const job = installs.cancel(cancelMatch[1], owner);
+      if (!job) error("Install job not found", 404);
+      return send(res, 200, { job });
+    }
+    const artMatch = /^\/api\/art\/([A-Za-z0-9._-]+)$/.exec(route);
+    if (artMatch && method === "GET") {
+      const ref = catalog.read().artwork.get(artMatch[1]);
+      if (!ref) error("Artwork not found", 404);
+      let media;
+      try { media = await verifyInside(ref, config.artworkDirectories); }
+      catch { error("Artwork not found", 404); }
+      const ext = path.extname(ref.file).toLowerCase();
+      res.writeHead(200, { "Content-Type": ext === ".png" ? "image/png" :
+        ext === ".webp" ? "image/webp" : "image/jpeg",
+        "Content-Length": media.stat.size, "Cache-Control": "public, max-age=3600" });
+      return fs.createReadStream(media.full).pipe(res);
+    }
+    if (method === "GET" &&
+        ["/admin", "/admin/admin.js", "/admin/admin.css"].includes(route)) {
+      const name = route === "/admin" ? "admin.html" : path.basename(route);
+      const file = path.resolve(__dirname, "../web", name);
+      const contents = fs.readFileSync(file);
+      res.writeHead(200, { "Content-Type": name.endsWith(".html") ?
+        "text/html; charset=utf-8" : name.endsWith(".js") ?
+          "text/javascript; charset=utf-8" : "text/css; charset=utf-8",
+        "Content-Length": contents.length,
+        "Cache-Control": "no-store", "X-Frame-Options": "DENY",
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'" });
+      return res.end(contents);
+    }
+    if (route.startsWith("/api/admin/")) return adminRoutes(req, res, route, method);
+    error("Not found", 404);
+  }
+
+  async function adminRoutes(req, res, route, method) {
+    requireAdmin(req);
+    if (route === "/api/admin/catalog" && method === "GET")
+      return send(res, 200, { revision: state.read().catalogRevision,
+        catalog: catalog.read().manifest });
+    if (route === "/api/admin/catalog" && method === "PUT") {
+      const input = await body(req);
+      if (input.revision !== state.read().catalogRevision)
+        error("Catalog changed; reload before saving", 409);
+      if (Object.values(state.read().jobs).some(job =>
+          job.phase === "queued" || job.phase === "downloading"))
+        error("Wait for active package transfers before replacing the catalog", 409);
+      const proposed = catalog.compile(input.catalog);
+      projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
+      catalog.write(input.catalog);
+      const revision = state.update(data => ++data.catalogRevision);
+      return send(res, 200, { revision });
+    }
+    if (route === "/api/admin/consoles" && method === "GET")
+      return send(res, 200, { items: auth.listConsoles() });
+    if (route === "/api/admin/groups" && method === "GET")
+      return send(res, 200, { revision: state.read().groupRevision,
+        items: Object.values(state.read().groups) });
+    if (route === "/api/admin/groups" && method === "PUT") {
+      const input = await body(req);
+      if (input.revision !== state.read().groupRevision)
+        error("Groups changed; reload before saving", 409);
+      if (!Array.isArray(input.items) || input.items.length > 100)
+        error("Groups must be an array of at most 100 entries");
+      const next = {};
+      for (const group of input.items) {
+        if (!group || typeof group !== "object" ||
+            !/^[a-z][a-z0-9_-]{0,39}$/.test(group.id || "") ||
+            typeof group.name !== "string" || !group.name.trim() ||
+            group.name.length > 80 || !Array.isArray(group.permissions) ||
+            group.permissions.some(p => !["catalog.read", "package.download"].includes(p)) ||
+            next[group.id]) error("Invalid or repeated group");
+        next[group.id] = { id: group.id, name: group.name.trim(),
+          permissions: [...new Set(group.permissions)] };
+      }
+      const revision = state.update(data => {
+        data.groups = next; return ++data.groupRevision;
+      });
+      return send(res, 200, { revision, items: Object.values(next) });
+    }
+    const consoleMatch = /^\/api\/admin\/consoles\/([a-f0-9-]{36})$/.exec(route);
+    if (consoleMatch && method === "PATCH") {
+      const result = auth.updateConsole(consoleMatch[1], await body(req));
+      if (!result) error("Console not found", 404);
+      return send(res, 200, { console: result });
+    }
+    const products = productsForEditor(projection({ headers: {} }, true).envelope.storeSafe);
+    const ids = new Set(products.map(product => product.id));
+    if (route === "/api/admin/native-store/layout" && method === "GET") {
+      const layout = state.read().layoutV1 || defaultLayout();
+      return send(res, 200, { revision: state.read().layoutV1Revision, layout,
+        products, defaults: defaultLayout(), tabs: previewLayout(layout, products) });
+    }
+    if (route === "/api/admin/native-store/layout" && method === "PUT") {
+      const input = await body(req);
+      if (input.revision !== state.read().layoutV1Revision)
+        error("Layout changed; reload before saving", 409);
+      const layout = validateLayout(input.layout, ids);
+      if (!nativeV1Snapshot(projection({ headers: {} }, true).envelope.storeSafe, layout))
+        error("Layout exceeds the native Store limit", 413);
+      const revision = state.update(data => {
+        data.layoutV1 = layout; return ++data.layoutV1Revision;
+      });
+      return send(res, 200, { revision, layout });
+    }
+    if (route === "/api/admin/native-store/layout-v2/active" && method === "GET") {
+      const layout = state.read().layoutV2 || seedDraft(defaultLayout());
+      return send(res, 200, { revision: state.read().layoutV2Revision,
+        layout, products, tabs: previewDraft(layout, products) });
+    }
+    if (route === "/api/admin/native-store/layout-v2/active/preview" && method === "POST") {
+      const input = await body(req);
+      const layout = validateDraft(input.layout, ids);
+      const snapshot = { ...projection({ headers: {} }, true).envelope.storeSafe,
+        nativeStoreLayoutV2: layout };
+      if (Buffer.byteLength(JSON.stringify(snapshot)) > 128 * 1024)
+        error("Layout exceeds the native Store v2 limit", 413);
+      return send(res, 200, { tabs: previewDraft(layout, products),
+        bytes: Buffer.byteLength(JSON.stringify(snapshot)),
+        missingProductIds: reconcileLayoutToCatalog(layout, ids).missingProductIds });
+    }
+    if (route === "/api/admin/native-store/layout-v2/active" && method === "PUT") {
+      const input = await body(req);
+      if (input.activeRevision !== state.read().layoutV2Revision)
+        error("Active layout changed; reload before publishing", 409);
+      const layout = validateDraft(input.layout, ids);
+      const snapshot = { ...projection({ headers: {} }, true).envelope.storeSafe,
+        nativeStoreLayoutV2: layout };
+      if (Buffer.byteLength(JSON.stringify(snapshot)) > 128 * 1024)
+        error("Layout exceeds the native Store v2 limit", 413);
+      const revision = state.update(data => {
+        data.layoutV2 = layout; return ++data.layoutV2Revision;
+      });
+      return send(res, 200, { revision, layout, tabs: previewDraft(layout, products) });
+    }
+    error("Not found", 404);
+  }
+
+  const server = http.createServer((req, res) => {
+    Promise.resolve(handle(req, res)).catch(cause => {
+      if (res.headersSent) { res.destroy(); return; }
+      const status = Number.isInteger(cause.status) ? cause.status : 500;
+      if (status >= 500) console.error("Store request failed:", cause);
+      send(res, status, { error: status < 500 ? cause.message : "Internal server error" });
+    });
+  });
+  return { server, state, catalog, auth, installs };
+}
+
+if (require.main === module) {
+  const config = loadConfig();
+  const { server } = createApp(config);
+  server.listen(config.port, config.host, () =>
+    console.log(`Native Store server listening on ${config.host}:${config.port}`));
+}
+
+module.exports = { createApp };

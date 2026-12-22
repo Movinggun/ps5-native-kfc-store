@@ -1,0 +1,14 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 4178 },
+  "publicOrigin": "http://127.0.0.1:4178",
+  "dataDirectory": "./data",
+  "catalogFile": "./catalog.json",
+  "packageDirectories": [
+    { "id": "packages", "path": "./media/packages" }
+  ],
+  "artworkDirectories": [
+    { "id": "artwork", "path": "./media/artwork" }
+  ],
+  "autoApproveConsoles": true,
+  "defaultSpeedLimitMbps": 10
+}

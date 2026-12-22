@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "games": [
+    {
+      "id": "example-game",
+      "title": "Example Game",
+      "platform": "PS5",
+      "description": "Replace this record with a package you are permitted to distribute.",
+      "genres": ["Adventure"],
+      "cover": { "directory": "artwork", "file": "example-cover.png" },
+      "packages": [
+        {
+          "type": "base",
+          "title": "Example Game",
+          "titleId": "PPSA12345",
+          "contentId": "UP0000-PPSA12345_00-EXAMPLEPACKAGE00",
+          "platform": "PS5",
+          "version": "01.000.000",
+          "file": { "directory": "packages", "path": "example.pkg" }
+        }
+      ]
+    }
+  ]
+}

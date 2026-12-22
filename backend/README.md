@@ -1,0 +1,263 @@
+# Native PlayStation Store backend
+
+This v0.1.0 preview is a standalone, source-only LAN backend for the native
+Store overlay. It serves a self-hosted game catalog, published tab and shelf
+layouts, console access, artwork, and signed package download URLs. It has no
+dependency on the KFC Shop app, its release updater, ELF repository, themes,
+SMB service, or private NAS database.
+
+**SOURCE CODE ONLY. NO GAMES, PKGs, OR HOSTABLE GAME MEDIA ARE INCLUDED OR
+DISTRIBUTED. Self-hosters must provide content they are authorized to use.**
+The two UI screenshots below are documentation captures; they are not media
+files for the server catalog.
+
+The server currently uses a manifest for package metadata. It does not scan or
+inspect PKG headers automatically. The API contract has been checked locally;
+this standalone server has not yet been validated with a
+live PS5 installation. The original Store overlay and its ELF are prepared in
+the companion client project, not shipped in this server directory.
+
+## Quick start
+
+The server runs on a PC or NAS on the same network as a jailbroken PS5. You
+also need a compatible native Store ELF on the console; this backend alone
+does not modify the PS5. For the easiest console setup, use the compiled
+`NativeStore.elf` offered as a separate asset in a matching release. Building
+that ELF from source is optional. The companion ELF has been observed on
+firmware 13.20; this new public server and ELF pairing has not yet been tested
+together on a console. No game PKGs come with either download.
+
+1. Install [Node.js](https://nodejs.org/) 22.13 or newer on the PC or NAS, then
+   extract this source archive into a folder you control.
+2. In that folder, copy `config.example.json` to `config.json` and
+   `catalog.example.json` to `catalog.json`. Keep the originals as references.
+3. Edit `config.json`. Set `listen.host` to `0.0.0.0` so the PS5 can connect,
+   keep or change port `4178`, and set `publicOrigin` to this computer's LAN
+   address, such as `http://172.16.1.10:4178`. Point `packageDirectories` and
+   `artworkDirectories` at folders you own. Allow that port through the host
+   firewall if needed.
+4. Put your own authorized PKGs and cover images in those folders. Edit
+   `catalog.json` to list each game and the package and artwork paths relative
+   to its named folder. You must supply the package's real `titleId` and
+   `contentId`; this server cannot read those values out of a PKG. A PS5 base
+   game uses a `PPSA` title ID, a PS4 base game uses `CUSA`, and its content ID
+   must contain the same title ID. Do not guess these values; a mismatched
+   package may be rejected by the console.
+5. In a terminal in the server folder, set an admin token and keep it private.
+   These commands show it once so you can copy it into a password manager and
+   the `/admin` page; do not share it.
+   For PowerShell, run:
+
+   ```powershell
+   $env:NATIVE_STORE_ADMIN_TOKEN = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
+   Write-Output $env:NATIVE_STORE_ADMIN_TOKEN
+   ```
+
+   On Linux or macOS, use:
+
+   ```sh
+   export NATIVE_STORE_ADMIN_TOKEN="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+   printf '%s\n' "$NATIVE_STORE_ADMIN_TOKEN"
+   ```
+
+6. Run `node src/server.js`. Open `http://<your-LAN-IP>:4178/api/health` in a
+   browser to confirm it reports `ok: true`, then open `/admin` at the same
+   address and enter the token from step 5 to edit tabs and shelves.
+7. On the PS5, put that same `publicOrigin` on one line in
+   `/data/kfcstore/server-origin.txt`, then load `NativeStore.elf` from the
+   matching release using your usual jailbreak payload loader. If you prefer,
+   build the companion client source yourself instead. The console client will
+   create its console ID and request access automatically. A full live test
+   of this public client and backend together is still pending.
+
+## What it provides
+
+- Native Store guest preview and authenticated projection, including v1 and v2
+  layouts. The v2 layout can rename, reorder, show, or hide tabs and sections,
+  assign featured games, and control shelf pools and pinned products.
+- Stable console IDs with passwordless enrollment. New consoles can be approved
+  automatically, with a default **10 Mb/s** download limit. An administrator can
+  change approval, speed, permissions, and groups for each console.
+- A manifest format that accepts up to 1,000 packages, subject to the much
+  smaller native v2 transport limit. The server rejects an oversized catalog
+  at startup or publication. The practical number depends on names, artwork
+  URLs, descriptions, and layout size, and may be far below 1,000. Packages
+  and artwork resolve through
+  named directories in `config.json`; no media location is compiled into the
+  server. A package ID is derived from its configured directory and relative
+  path unless a stable ID is supplied in the manifest.
+- Signed, expiring installer URLs with HTTP Range and HEAD support. Install
+  jobs report queued, downloading, and submitted transfer states. The console
+  performs and confirms the actual installation; the server's `submitted`
+  state means package transfer finished.
+- A small administrator REST API for catalog data, Store layouts, console
+  access, and permission groups. The dependency-free `/admin` page edits v2
+  tabs and sections, previews the product placement, and publishes a revision.
+
+### Screenshots from the working native Store overlay
+
+These captures are from the original PlayStation Store running the local
+overlay, not a mockup. They document the client UI; the standalone backend
+above has local API validation but has not yet been swapped into that live
+session.
+
+![Native Store catalog](docs/screenshots/catalog.jpg)
+
+![Native Store subscriptions tab](docs/screenshots/subscriptions.jpg)
+
+## Requirements and setup
+
+- Node.js 22.13 or newer. There are no third-party npm runtime dependencies.
+- A server reachable by the PS5 on your LAN. Keep the administrator token
+  private; use HTTPS or a trusted LAN for administration.
+- Your own authorized `.pkg` files and artwork. Configure their directories and
+  enter their metadata in `catalog.json`.
+
+Copy `config.example.json` to `config.json` and `catalog.example.json` to
+`catalog.json`. Both copies are ignored by Git. Edit `listen.host`,
+`listen.port`, and `publicOrigin` to match the address the PS5 can reach. A
+loopback `publicOrigin` works only for local tests. Set
+`packageDirectories` and `artworkDirectories` to one or more readable folders;
+paths may be absolute or relative to `config.json`. Each entry needs a unique
+`id`. The manifest references those IDs, so it never needs to contain a server
+absolute path.
+
+For example, the server's config might include:
+
+```json
+{
+  "packageDirectories": [{ "id": "main", "path": "/srv/store-packages" }],
+  "artworkDirectories": [{ "id": "covers", "path": "/srv/store-covers" }]
+}
+```
+
+A game can then reference `{ "directory": "main", "path": "game.pkg" }`
+for its package and `{ "directory": "covers", "file": "cover.png" }` for
+its cover. See `catalog.example.json` for the complete record shape. Supply
+the package's actual `titleId`, `contentId`, platform, type, and version; the
+server does not derive them from the file.
+
+Set a random administrator secret of at least 32 characters outside the repo.
+For example, in PowerShell:
+
+```powershell
+$env:NATIVE_STORE_ADMIN_TOKEN = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
+node src/server.js
+```
+
+For a service, store that environment value in the service manager's protected
+configuration. `NATIVE_STORE_CONFIG` can point to a `config.json` elsewhere.
+Startup fails if the admin token, config, or catalog is absent or invalid.
+Check `GET /api/health` after startup.
+
+The public-build console client reads its origin from
+`/data/kfcstore/server-origin.txt` on the PS5 (visible inside ShellUI as
+`/user/data/kfcstore/server-origin.txt`). The file contains one HTTP(S) origin
+with no path or trailing slash, for example:
+
+```text
+http://172.16.1.10:4178
+```
+
+The address is illustrative; replace it with your own reachable private LAN
+address. Set that origin to the same address as this server's `publicOrigin`. The
+client rejects missing or invalid configuration instead of falling back to a
+private address. For HTTP, use a private or loopback IPv4 address; use HTTPS
+for a public hostname. The launcher copies the operator selection to a
+private runtime file for the resident helper. When switching servers, clear
+the previous runtime selection through the client's maintenance flow before
+loading the new one; a conflicting existing selection fails closed. The client
+calls `/api/store/console/start` once to create its private console identity,
+then polls `/api/store/console/poll` for a scoped token. Only the public console
+ID should be shown in the Store UI; the secret and bearer stay native-side.
+
+## Administrator workflow
+
+Open `/admin` in a browser to edit tab and shelf labels, visibility and order,
+product pools, featured and pinned games, and section placement. Enter the
+admin token there. The page keeps it in memory only and clears it on reload.
+Select **Preview** to validate the layout and see visible products, then
+**Publish** to update the active revision. The page does not save a separate
+draft on the server; keep an external copy of a layout you are still editing.
+
+All `/api/admin/*` requests require `Authorization: Bearer <admin token>`.
+Read the current revision before updating; a stale revision returns HTTP 409.
+
+1. `GET /api/admin/catalog` returns the manifest and its revision. Edit the
+   manifest and `PUT /api/admin/catalog` with
+   `{ "revision": 0, "catalog": { ... } }`.
+2. `GET /api/admin/native-store/layout-v2/active` returns the current v2
+   layout, products, and revision. Edit `layout.tabs` and its sections, then
+   `PUT /api/admin/native-store/layout-v2/active` with
+   `{ "activeRevision": 0, "layout": { ... } }`.
+3. `GET /api/admin/consoles` lists console IDs and access. Send
+   `PATCH /api/admin/consoles/<console-id>` with fields such as
+   `{ "approved": true, "speedLimitMbps": 20 }`.
+4. `GET /api/admin/groups` and `PUT /api/admin/groups` manage named groups.
+   Each group grants `catalog.read` and/or `package.download`; assign group
+   IDs through the console patch route. Direct per-console permissions are
+   also supported.
+
+The native Store requests the current projection on catalog load or refresh.
+For live editing checks, leave a valid published layout in place and reload the
+Store after an update. v1 compatibility remains available through the
+`X-KFC-Native-Layout: 1` request header. The normal native client should use
+v2 once its matching ELF build is installed.
+
+## Native client API
+
+| Method and route | Purpose |
+| --- | --- |
+| `POST /api/store/console/start` | Create an ID and private console secret |
+| `POST /api/store/console/poll` | Return `pending`, `denied`, or a scoped bearer |
+| `GET /api/store/preview` | Public catalog preview for the Store visual layer |
+| `GET /api/store/projection` | Authenticated catalog and private product-to-package selections |
+| `GET /api/catalog?page=1&limit=50` | Native broker package lookup |
+| `POST /api/packages/:id/install-v2` | Signed installer ticket and job ID |
+| `GET/HEAD /api/packages/:id/tickets/:ticket/file.pkg` | Authenticated by the signed URL; supports Range |
+| `GET /api/installs` and `GET /api/installs/:id` | Transfer status for the Store queue |
+| `POST /api/installs/:id/cancel` | Cancel a queued or transferring ticket |
+| `GET /api/store/saved` | Saved product snapshot (empty in this export) |
+
+`GET /api/store/preview` has exactly the guest envelope
+`{version, installEnabled, storeSafe}`. `GET /api/store/projection` has exactly
+`{version, storeSafe, packageSelections}`. The v2 layout lives inside
+`storeSafe.nativeStoreLayoutV2`. Category pages contain 20 products each,
+including the final short page. These details match the native broker parser.
+
+## Release preparation
+
+Run `npm run release:check` before preparing a public repository. Local
+maintainer checks exercise enrollment, projection, tickets, byte ranges,
+layouts, and media path restrictions. Those test files are excluded from the
+public source archive and ignored by Git in this project directory.
+Keep media directories owned by the server operator and unwritable by other
+local users. The server checks resolved paths before opening them, but local
+writers could swap files between validation and the later read.
+
+The Git ignore rules exclude `config.json`, `catalog.json`, `data/`, `media/`,
+PKGs, logs, and local tests. The default release check permits these ignored files in a
+working installation while scanning the source files. To inspect an exported
+release directory strictly, run
+`node scripts/check-release.js --release-dir /path/to/export`.
+Run `npm run release:source` to build a deterministic, source-only
+`native-store-public-v0.1.0.tar.gz` and adjacent SHA-256 file in the workspace
+`releases/` directory. The archive is assembled from an explicit allowlist and
+is not uploaded to GitHub or npm by this command.
+Before any release, review the staged file list and search it for addresses,
+tokens, real console IDs, media paths, PKG files, and artwork. Publish only
+source, examples, documentation, and the license. Do not commit a
+runtime `state.json` or `ticket-key.bin`. The server and client should be
+versioned together after a live compatibility test. Publishing code to Git
+does not require publishing this npm package; `private: true` prevents an
+accidental `npm publish`.
+
+## License and credits
+
+This standalone backend is GPL-3.0. The Store projection and layout modules
+were extracted from the KFC Shop server in this workspace, with their
+validation and response rules preserved. The original native Store client and
+HomebrewTab source are also GPL-3.0; see the companion client repository for
+its own build dependencies and credits. This backend uses only Node.js standard
+library modules, so it bundles no third-party npm libraries. See
+[NOTICE.md](NOTICE.md) for precise companion client build and runtime credits.

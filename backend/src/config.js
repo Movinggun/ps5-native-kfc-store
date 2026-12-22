@@ -1,0 +1,72 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const ID = /^[a-z][a-z0-9_-]{0,39}$/;
+
+function configError(message) { throw new Error(`Configuration: ${message}`); }
+
+function privateIpv4(hostname) {
+  const parts = hostname.split(".").map(Number);
+  if (parts.length !== 4 || parts.some(value =>
+      !Number.isInteger(value) || value < 0 || value > 255)) return false;
+  return parts[0] === 10 || parts[0] === 127 ||
+    (parts[0] === 192 && parts[1] === 168) ||
+    (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31);
+}
+
+function directoryMap(value, label, base) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 32)
+    configError(`${label} must contain 1–32 named directories`);
+  const result = new Map();
+  for (const item of value) {
+    if (!item || !ID.test(item.id) || typeof item.path !== "string" ||
+        !item.path.trim() || result.has(item.id)) configError(`invalid ${label} entry`);
+    result.set(item.id, path.resolve(base, item.path));
+  }
+  return result;
+}
+
+function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
+    path.resolve(__dirname, "../config.json")) {
+  const absolute = path.resolve(file);
+  const base = path.dirname(absolute);
+  const input = JSON.parse(fs.readFileSync(absolute, "utf8"));
+  if (!input || typeof input !== "object" || Array.isArray(input)) configError("expected an object");
+  const host = input.listen?.host;
+  const port = input.listen?.port;
+  if (typeof host !== "string" || !host || !Number.isInteger(port) ||
+      port < 1 || port > 65535) configError("listen.host and listen.port are required");
+  let origin;
+  try { origin = new URL(input.publicOrigin); }
+  catch { configError("publicOrigin must be an HTTP(S) origin"); }
+  if (!["http:", "https:"].includes(origin.protocol) || origin.username ||
+      origin.password || origin.pathname !== "/" || origin.search || origin.hash)
+    configError("publicOrigin must be an HTTP(S) origin without credentials or path");
+  if (origin.protocol === "http:" && !privateIpv4(origin.hostname))
+    configError("HTTP publicOrigin must use a private or loopback IPv4 address");
+  if (typeof input.dataDirectory !== "string" || !input.dataDirectory ||
+      typeof input.catalogFile !== "string" || !input.catalogFile)
+    configError("dataDirectory and catalogFile are required");
+  const speed = input.defaultSpeedLimitMbps;
+  if (!Number.isInteger(speed) || speed < 1 || speed > 10000)
+    configError("defaultSpeedLimitMbps must be 1–10000");
+  if (typeof input.autoApproveConsoles !== "boolean")
+    configError("autoApproveConsoles must be a boolean");
+  const adminToken = process.env.NATIVE_STORE_ADMIN_TOKEN;
+  if (typeof adminToken !== "string" ||
+      !/^[A-Za-z0-9_-]{32,256}$/.test(adminToken))
+    configError("set NATIVE_STORE_ADMIN_TOKEN to 32–256 random URL-safe characters");
+  return {
+    host, port, origin: origin.origin, adminToken,
+    dataDirectory: path.resolve(base, input.dataDirectory),
+    catalogFile: path.resolve(base, input.catalogFile),
+    packageDirectories: directoryMap(input.packageDirectories, "packageDirectories", base),
+    artworkDirectories: directoryMap(input.artworkDirectories, "artworkDirectories", base),
+    autoApproveConsoles: input.autoApproveConsoles,
+    defaultSpeedLimitMbps: speed
+  };
+}
+
+module.exports = { loadConfig };

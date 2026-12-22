@@ -1,0 +1,25 @@
+# Credits and third-party notices
+
+This standalone backend uses Node.js standard library modules only. Its
+`store-ems-projection.js`, `store-projection.js`, `native-store-layout.js`, and
+`native-store-layout-v2.js` modules were extracted from the KFC Shop server in
+the same workspace. The project source is distributed under GPL-3.0 in
+`LICENSE`.
+
+The companion native ELF source is built separately. Its build profile uses
+these upstream components; they are **build dependencies, not games or packages
+distributed by this server**:
+
+| Component | Use and license notice |
+| --- | --- |
+| [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk) | Headers, runtime support, and system-library interfaces for the ELF. The SDK is GPL-3.0-or-later except files carrying their own notices, including FreeBSD-derived headers. The toolchain is not included in this server source archive. |
+| [OnionHEN](https://github.com/aydencharles/onionHEN) | The pinned source supplies utility libraries to the companion build. Its bootstrapper, daemon, exploit, and complete application are not bundled. OnionHEN's source is GPL-3.0; retain its own license and notices when building or distributing derivative binaries. |
+| [Jansson](https://github.com/akheron/jansson) | JSON parsing in the native broker and resident helper, statically linked from the SDK's homebrew port. MIT license. |
+| [libsodium](https://github.com/jedisct1/libsodium) | Native randomness and cryptographic primitives, statically linked from the SDK's homebrew port. ISC license. |
+| [cJSON](https://github.com/DaveGamble/cJSON) | JSON parsing in the ShellUI component, compiled from the pinned OnionHEN source. MIT license; copyright 2009–2017 Dave Gamble and cJSON contributors. |
+| PS5 system runtime and Mono | The client resolves services and Mono methods supplied by the console firmware at runtime. No Sony system runtime, Mono binary, or firmware file is copied into this server project. |
+
+The companion ELF build's exact inputs, source pins, build flags, and artifact
+hashes belong in its own release manifest. Anyone distributing an ELF should
+review the linked libraries and carry their full required notices with that
+binary. This backend archive contains only its own GPL-3.0 license and source.

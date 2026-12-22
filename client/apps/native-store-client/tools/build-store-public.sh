@@ -11,7 +11,7 @@ shop="$root/apps/kfc-shop/native"
 http="$shop/http-installer-helper"
 broker="$root/apps/kfc-store-broker"
 resident="$broker/resident-helper"
-project="$root/apps/homebrew-tab-standalone"
+project="$root/apps/native-store-client"
 out="$project/build-store-public"
 inputs="$out/inputs"
 mkdir -p "$inputs/http" "$inputs/broker" "$inputs/resident" "$inputs/stubs"
@@ -196,3 +196,7 @@ python3 "$project/tools/check_store_public_artifacts.py" \
     "$helper" "$broker_archive" "$inputs/http/kfc-http-installer.elf" \
     "$out/store-public-build.json"
 printf 'Public Store ELF: %s\n' "$out/HomebrewTab.elf"
+
+# Keep the public launcher name independent of the legacy CMake target.
+cp "$out/HomebrewTab.elf" "$out/NativeStore.elf"
+printf "Native Store ELF: %s\n" "$out/NativeStore.elf"

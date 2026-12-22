@@ -12,11 +12,12 @@
 
   var otaSha256 = '88dedcf23c9ad601a65ba4e7aabcee8b10ad5c1abef0751dba48261e534f31fb';
   var maxArmMs = 2000;
-  var packageArt = /^http:\/\/10\.0\.4\.129:4178\/api\/art\/[a-f0-9]{24}-(?:cover|hero)\.png(?:\?v=2)?$/;
-  var metadataArt = /^http:\/\/10\.0\.4\.129:4178\/api\/metadata-art\/[A-Za-z0-9_-]{3,80}\.(?:cover|hero)\.(?:png|jpe?g|webp)$/;
-  var enrichedArt = /^http:\/\/10\.0\.4\.129:4178\/api\/enriched-art\/[a-f0-9]{64}-(?:512x512|1920x1080)\.png$/;
-  var campaignArt = /^http:\/\/10\.0\.4\.129:4178\/api\/campaign-art\/[a-z0-9][a-z0-9-]{0,60}-[a-f0-9]{16}-(?:hero|feature|thumbnail|panel|browse)\.png$/;
-  var campaignArtV2 = /^http:\/\/10\.0\.4\.129:4178\/api\/campaign-art\/[a-z0-9][a-z0-9-]{0,41}-[a-f0-9]{16}-[0-9]{3,4}x[0-9]{3,4}-v2-[a-f0-9]{16}\.png$/;
+  var configuredOrigin = null;
+  var packageArt = /^\/api\/art\/[A-Za-z0-9_-]{3,80}\.(?:cover|hero)\.(?:png|jpe?g|webp)$/;
+  var metadataArt = /^\/api\/metadata-art\/[A-Za-z0-9_-]{3,80}\.(?:cover|hero)\.(?:png|jpe?g|webp)$/;
+  var enrichedArt = /^\/api\/enriched-art\/[a-f0-9]{64}-(?:512x512|1920x1080)\.png$/;
+  var campaignArt = /^\/api\/campaign-art\/[a-z0-9][a-z0-9-]{0,60}-[a-f0-9]{16}-(?:hero|feature|thumbnail|panel|browse)\.png$/;
+  var campaignArtV2 = /^\/api\/campaign-art\/[a-z0-9][a-z0-9-]{0,41}-[a-f0-9]{16}-[0-9]{3,4}x[0-9]{3,4}-v2-[a-f0-9]{16}\.png$/;
   var campaignSizes = [
     '1920x1080', '1920x658', '1920x418', '1576x600', '1576x360',
     '1576x300', '877x658', '772x579', '772x294', '520x280',
@@ -49,6 +50,12 @@
   function own(object, key) {
     return Reflect.apply(Object.prototype.hasOwnProperty, object, [key]);
   }
+  function matchesRoute(value, route) {
+    if (typeof value !== 'string' || !configuredOrigin ||
+        value.slice(0, configuredOrigin.length) !== configuredOrigin ||
+        value.charAt(configuredOrigin.length) !== '/') return false;
+    return route.test(value.slice(configuredOrigin.length));
+  }
   function stopTimer() {
     if (timer !== null) {
       root.clearTimeout(timer);
@@ -74,8 +81,9 @@
   }
   function allowedArt(value) {
     if (state !== 3 || typeof value !== 'string' || !allowed ||
-        !(packageArt.test(value) || metadataArt.test(value) || enrichedArt.test(value) ||
-          campaignArt.test(value) || campaignArtV2.test(value)) ||
+        !(matchesRoute(value, packageArt) || matchesRoute(value, metadataArt) ||
+          matchesRoute(value, enrichedArt) || matchesRoute(value, campaignArt) ||
+          matchesRoute(value, campaignArtV2)) ||
         !own(allowed, value)) return false;
     var adapter = root.__kfcStoreFetchAdapterV1;
     try { return !!(adapter && adapter.status().installed); }
@@ -167,8 +175,9 @@
       if (!Array.isArray(images) || images.length > 8) return null;
       for (var j = 0; j < images.length; ++j) {
         var url = images[j] && images[j].url;
-        if ((packageArt.test(url) || metadataArt.test(url) || enrichedArt.test(url) ||
-             campaignArt.test(url)) && !own(urls, url)) {
+        if ((matchesRoute(url, packageArt) || matchesRoute(url, metadataArt) ||
+             matchesRoute(url, enrichedArt) || matchesRoute(url, campaignArt)) &&
+            !own(urls, url)) {
           urls[url] = true;
           count++;
         }
@@ -182,7 +191,7 @@
         for (j = 0; j < campaignSizes.length; ++j) {
           var size = campaignSizes[j];
           url = bySize[size];
-          if (typeof url !== 'string' || !campaignArtV2.test(url) ||
+          if (!matchesRoute(url, campaignArtV2) ||
               url.indexOf('-' + size + '-v2-') === -1) return null;
           if (!own(urls, url)) {
             urls[url] = true;
@@ -201,6 +210,8 @@
         (mode === 1 && options.verifiedHbcSha256 !== otaSha256) ||
         (mode !== 1 && mode !== 2) ||
         typeof options.categoryId !== 'string' ||
+        typeof options.origin !== 'string' ||
+        options.origin.length < 8 || options.origin.length > 255 ||
         !adapter || typeof adapter.isSyntheticProductId !== 'function' ||
         typeof adapter.syntheticCategoryPage !== 'function' ||
         !adapter.status().installed ||
@@ -208,8 +219,12 @@
         !root.Reflect || typeof root.Reflect.apply !== 'function' ||
         typeof root.setTimeout !== 'function' ||
         typeof root.clearTimeout !== 'function') return false;
+    configuredOrigin = options.origin;
     var artwork = collectArtwork(adapter, options.categoryId);
-    if (!artwork) return false;
+    if (!artwork) {
+      configuredOrigin = null;
+      return false;
+    }
     allowed = artwork.urls;
     allowedCount = artwork.count;
     gateMode = mode;
@@ -225,6 +240,7 @@
       errors = bump(errors);
       allowed = null;
       allowedCount = 0;
+      configuredOrigin = null;
       state = 6;
       return false;
     }
@@ -295,6 +311,7 @@
     stopTimer();
     allowed = null;
     allowedCount = 0;
+    configuredOrigin = null;
     state = 7;
   }
   function status() {

@@ -4,25 +4,27 @@ An open source preview that fills the original PlayStation Store interface
 with a catalog served from your own PC or NAS. The repository has two parts:
 the [standalone backend](backend/README.md) and the
 [PS5 client source](client/README.md). The backend also has a browser editor
-for Store tabs and shelves.
+for Store tabs and shelves. Published editor changes use the original Store's
+five tab slots and 35 section views, retaining its native layout.
 
 **Source and documentation only. No games, PKGs, standalone game artwork, or
 console firmware are included or distributed. Supply only content you are
 authorized to use.** The screenshots below are captures of the interface and
 contain illustrative cover art; they are not media supplied for hosting.
 
-This is a **v0.1.0 preview**. The client has been observed on firmware
+This is a **v0.1.1 preview**. The client has been observed on firmware
 **13.20** only. The new public backend and client have not yet been tested
 together on a console, and other firmware versions are unverified.
 
-![Catalog in the original PlayStation Store](backend/docs/screenshots/catalog.jpg)
+![Latest tab in the original PlayStation Store](backend/docs/screenshots/latest.png)
 
+![PS5 games in the original PlayStation Store](backend/docs/screenshots/ps5-games.png)
 
 ## What it does
 
 - Shows a self-hosted game catalog in the original PlayStation Store interface.
-- Lets an administrator rename, reorder, show, or hide tabs and shelves, and
-  choose which games appear in them.
+- Lets an administrator rename, reorder, show, or hide compatible tabs and
+  shelves, and choose which games appear in the original Store views.
 - Creates a console ID automatically, with optional group permissions and a
   default 10 Mb/s download speed limit that an administrator can change.
 - Serves signed package downloads and reports install and queue status to the
@@ -39,7 +41,10 @@ together on a console, and other firmware versions are unverified.
    `/data/kfcstore/server-origin.txt` on the PS5. Load `NativeStore.elf` from
    a **matching release if one is available**; otherwise build the
    [client source](client/README.md) and load that ELF. The compiled ELF is a
-   separate release asset, never part of the backend source archive.
+   separate release asset, never part of the backend source archive. Wait
+   about 20–30 seconds for the console helper to fetch the catalog before
+   opening the original PlayStation Store. If it was opened sooner and shows
+   empty cards, return Home and reopen it on the same boot.
 
 The backend does not inspect PKGs to discover game IDs. You must enter each
 package's real `titleId` and `contentId` in the catalog. The

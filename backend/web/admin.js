@@ -237,7 +237,10 @@
         root.append(tabNode);
       }
       $("preview-panel").hidden = false;
-      status(`Preview valid (${data.bytes} bytes). Publish to update the Store.`);
+      status(data.nativeCompatibility?.supported ?
+        `Preview fits the Store (${data.bytes} bytes). Publish to update it.` :
+        `Draft saved for editing. ${data.nativeCompatibility?.reason || "This layout does not fit the current Store."}`,
+        !data.nativeCompatibility?.supported);
     } catch (cause) { status(cause.message, true); }
   }
   async function publish() {

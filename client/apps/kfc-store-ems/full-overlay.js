@@ -2040,6 +2040,11 @@ const V2_WIDTHS = ["full", "half", "third"];
 const V2_HEIGHTS = ["compact", "standard", "tall"];
 const V2_ARTWORK = ["auto", "campaign", "hero", "cover"];
 const V2_POOLS = ["auto", "all", "base", "ps5", "ps4", "update", "dlc", "extras"];
+// The synthetic v2 views use new geometry that has not matched the captured
+// native Store on console. Keep the stock Store composition until a separate
+// console-verified renderer is available. A v2-only response still receives
+// the default stock layout, so a server mismatch cannot break the Store view.
+const ENABLE_SYNTHETIC_V2_SCENE = false;
 
 function v2ExactKeys(value, keys) {
   return !!value && typeof value === "object" && !Array.isArray(value) &&
@@ -2803,7 +2808,8 @@ function installDraft(storeSafe) {
   const detailViews = buildDetailViews(storeSafe);
   installed = { storeSafe, plan: null, detailViews, detailContent: {},
     categoryViews: [], active: false,
-    pending: null, mode: storeSafe?.nativeStoreLayoutV2 ?
+    pending: null, mode: ENABLE_SYNTHETIC_V2_SCENE &&
+      storeSafe?.nativeStoreLayoutV2 ?
       "draft_v2" : "draft" };
   lastError = "";
   return true;
@@ -2817,7 +2823,7 @@ function installDraftFromAdapter(categoryId) {
       page.products.length !== page.totalNumProducts) return false;
   const v2 = typeof adapter.nativeStoreLayoutV2 === "function" ?
     adapter.nativeStoreLayoutV2() : null;
-  const v1 = !v2 && typeof adapter.nativeStoreLayout === "function" ?
+  const v1 = typeof adapter.nativeStoreLayout === "function" ?
     adapter.nativeStoreLayout() : null;
   return installDraft({ categoryResponse: page, categoryPages: [page],
     ...(v1 ? { nativeStoreLayout: v1 } : {}),
@@ -2825,8 +2831,11 @@ function installDraftFromAdapter(categoryId) {
 }
 
 function buildDraftOverlay(experience, storeSafe, preferV2) {
-  let v2FallbackReason = "";
-  if (preferV2 && storeSafe?.nativeStoreLayoutV2) {
+  let v2FallbackReason = storeSafe?.nativeStoreLayoutV2 &&
+      !ENABLE_SYNTHETIC_V2_SCENE ?
+    "synthetic v2 Store geometry is not console verified" : "";
+  if (ENABLE_SYNTHETIC_V2_SCENE && preferV2 &&
+      storeSafe?.nativeStoreLayoutV2) {
     try {
       const plan = buildV2Plan(storeSafe);
       const detailViews = buildDetailViews(storeSafe, {}, plan.browseCategoryId);

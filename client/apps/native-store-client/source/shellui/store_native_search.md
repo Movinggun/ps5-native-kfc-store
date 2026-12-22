@@ -57,6 +57,6 @@ the live Search entry or deliver a typed query until this path is verified on
 console. If the probe fails, the Store continues to show the working browse
 categories and a visible Search setup-unavailable message.
 
-Host check: `bash apps/homebrew-tab-standalone/tests/run-store-native-search-host.sh`.
+Host check: `bash apps/native-store-client/tests/run-store-native-search-host.sh`.
 Also run `run-store-native-search-press-host.sh` and
 `run-store-search-eval-probe-host.sh` from the same tests directory.

@@ -19,7 +19,11 @@ namespace homebrew_tab {
 // never waits for network I/O or reads a file containing older catalog data.
 class StoreLiveVisual {
 public:
-  static constexpr std::uint64_t lease_ms = 5000;
+  // The single resident reader also serves account, queue, and status reads.
+  // A healthy catalog can therefore briefly miss its three-second refresh
+  // slot while another helper request finishes. Installation still performs
+  // its own fresh authenticated check before accepting a package.
+  static constexpr std::uint64_t lease_ms = 12000;
 
   struct Projection {
     std::vector<std::string> stage_scripts;

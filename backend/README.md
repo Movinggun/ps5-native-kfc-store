@@ -1,6 +1,6 @@
 # Native PlayStation Store backend
 
-This v0.1.0 preview is a standalone, source-only LAN backend for the native
+This v0.1.1 preview is a standalone, source-only LAN backend for the native
 Store overlay. It serves a self-hosted game catalog, published tab and shelf
 layouts, console access, artwork, and signed package download URLs. It has no
 dependency on the KFC Shop app, its release updater, ELF repository, themes,
@@ -67,19 +67,24 @@ together on a console. No game PKGs come with either download.
    `/data/kfcstore/server-origin.txt`, then load `NativeStore.elf` from the
    matching release using your usual jailbreak payload loader. If you prefer,
    build the companion client source yourself instead. The console client will
-   create its console ID and request access automatically. A full live test
-   of this public client and backend together is still pending.
+   create its console ID and request access automatically. Wait about 20–30
+   seconds after loading the ELF before opening the original PlayStation
+   Store, so the helper can fetch its first catalog. If the Store opened too
+   early and has empty cards, return Home and reopen it on the same boot. A
+   full live test of this public client and backend together is still pending.
 
 ## What it provides
 
-- Native Store guest preview and authenticated projection, including v1 and v2
-  layouts. The v2 layout can rename, reorder, show, or hide tabs and sections,
-  assign featured games, and control shelf pools and pinned products.
+- Native Store guest preview and authenticated projection. The administrator
+  edits a v2 layout; the server compiles published changes into the original
+  Store's five tab slots and 35 section views. This preserves the native
+  layout while allowing compatible tab and shelf names, order, visibility,
+  featured games, pools, and pinned products to change.
 - Stable console IDs with passwordless enrollment. New consoles can be approved
   automatically, with a default **10 Mb/s** download limit. An administrator can
   change approval, speed, permissions, and groups for each console.
 - A manifest format that accepts up to 1,000 packages, subject to the much
-  smaller native v2 transport limit. The server rejects an oversized catalog
+  smaller native Store projection limit. The server rejects an oversized catalog
   at startup or publication. The practical number depends on names, artwork
   URLs, descriptions, and layout size, and may be far below 1,000. Packages
   and artwork resolve through
@@ -101,9 +106,9 @@ overlay, not a mockup. They document the client UI; the standalone backend
 above has local API validation but has not yet been swapped into that live
 session.
 
-![Native Store catalog](docs/screenshots/catalog.jpg)
+![Latest tab in the original PlayStation Store](docs/screenshots/latest.png)
 
-![Native Store subscriptions tab](docs/screenshots/subscriptions.jpg)
+![PS5 games in the original PlayStation Store](docs/screenshots/ps5-games.png)
 
 ## Requirements and setup
 
@@ -174,7 +179,9 @@ ID should be shown in the Store UI; the secret and bearer stay native-side.
 ## Administrator workflow
 
 Open `/admin` in a browser to edit tab and shelf labels, visibility and order,
-product pools, featured and pinned games, and section placement. Enter the
+product pools, featured and pinned games, and compatible section placement.
+The published Store uses its existing five tabs and 35 section views; custom
+panel sizes and extra native views cannot be published in this release. Enter the
 admin token there. The page keeps it in memory only and clears it on reload.
 Select **Preview** to validate the layout and see visible products, then
 **Publish** to update the active revision. The page does not save a separate
@@ -200,9 +207,11 @@ Read the current revision before updating; a stale revision returns HTTP 409.
 
 The native Store requests the current projection on catalog load or refresh.
 For live editing checks, leave a valid published layout in place and reload the
-Store after an update. v1 compatibility remains available through the
-`X-KFC-Native-Layout: 1` request header. The normal native client should use
-v2 once its matching ELF build is installed.
+Store after an update. `X-KFC-Native-Layout: 2` selects the published v2 editor
+revision, compiled into `storeSafe.nativeStoreLayout` using stock Store views.
+`X-KFC-Native-Layout: 1` selects the active v1 compatibility layout. Both
+responses use the same native v1 layout field; the request header selects the
+source revision.
 
 ## Native client API
 
@@ -221,8 +230,10 @@ v2 once its matching ELF build is installed.
 
 `GET /api/store/preview` has exactly the guest envelope
 `{version, installEnabled, storeSafe}`. `GET /api/store/projection` has exactly
-`{version, storeSafe, packageSelections}`. The v2 layout lives inside
-`storeSafe.nativeStoreLayoutV2`. Category pages contain 20 products each,
+`{version, storeSafe, packageSelections}`. A layout-aware response contains
+`storeSafe.nativeStoreLayout` (version 1, five tabs, 35 section slots). The
+server compiles a published v2 editor revision into that field for a layout-2
+request; it does not send synthetic v2 geometry to the console. Category pages contain 20 products each,
 including the final short page. These details match the native broker parser.
 
 ## Release preparation

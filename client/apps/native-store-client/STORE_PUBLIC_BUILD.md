@@ -66,19 +66,20 @@ and sign-in require a separately reviewed transport and trust policy.
 Build from the repository root in PowerShell:
 
 ```powershell
-./scripts/invoke-msys2.ps1 -UseLlvm18 -Command 'bash apps/homebrew-tab-standalone/tools/build-store-public.sh'
+./scripts/invoke-msys2.ps1 -UseLlvm18 -Command 'bash apps/native-store-client/tools/build-store-public.sh'
 ```
 
 The profile builds its own HTTP
-installer ELF and broker archive, builds the resident helper with v2 layout
-transport, and links the ShellUI and launcher ELFs. It then scans every
+installer ELF and broker archive, builds the resident helper with layout-2
+request support, and links the ShellUI and launcher ELFs. The backend compiles
+published editor revisions into the original Store's stock views. The script scans every
 produced artifact for the workspace's private LAN origin literals and checks
 that the ShellUI includes the public config path. The resulting files are:
 
 ```text
-apps/homebrew-tab-standalone/build-store-public/HomebrewTab.elf
-apps/homebrew-tab-standalone/build-store-public/HomebrewTabShell.elf
-apps/homebrew-tab-standalone/build-store-public/store-public-build.json
+apps/native-store-client/build-store-public/NativeStore.elf
+apps/native-store-client/build-store-public/HomebrewTabShell.elf
+apps/native-store-client/build-store-public/store-public-build.json
 ```
 
 `store-public-build.json` lists SHA-256 hashes for all linked components.
@@ -86,4 +87,4 @@ Review and test the ELF against the intended firmware before distributing a
 source release. The existing pinned native Store test candidate and its
 one-shot sender are separate from this profile.
 
-This client-only tree can be re-exported with `python apps/homebrew-tab-standalone/tools/export-store-public-source.py --client-only <new-output-directory>`. The backend is distributed as a separate source project.
+This client-only tree can be re-exported with `python apps/native-store-client/tools/export-store-public-source.py --client-only <new-output-directory>`. The backend is distributed as a separate source project.

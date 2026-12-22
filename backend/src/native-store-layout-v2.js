@@ -132,13 +132,13 @@ function resolvedPool(tabId, section) {
     (section.type === "grid" ? "all" : "base");
 }
 
-function reconcileLayoutToCatalog(input, availableIds) {
+function reconcileLayoutToCatalog(input, availableIds, { preservePool = false } = {}) {
   const saved = validateDraft(input);
   const missing = new Set();
   const tabs = saved.tabs.map(tab => {
     const sections = tab.sections.map(section => ({
       ...reconcileSectionProducts(section, availableIds, missing),
-      pool: resolvedPool(tab.id, section)
+      pool: preservePool ? section.pool : resolvedPool(tab.id, section)
     }));
     return { ...tab, sections,
       visible: tab.visible && sections.some(section => section.visible) };

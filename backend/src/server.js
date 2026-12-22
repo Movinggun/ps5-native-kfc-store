@@ -12,7 +12,8 @@ const { createInstalls } = require("./installs");
 const { storeProjection, guestStoreProjection, nativeV1Snapshot } = require("./store-projection");
 const { defaultLayout, validateLayout, reconcileV1LayoutToCatalog,
   productsForEditor, previewLayout } = require("./native-store-layout");
-const { seedDraft, validateDraft, reconcileLayoutToCatalog, previewDraft } =
+const { seedDraft, validateDraft, reconcileLayoutToCatalog, previewDraft,
+  compileDraftToNativeV1 } =
   require("./native-store-layout-v2");
 
 function error(message, status = 400) {
@@ -65,6 +66,7 @@ function createApp(config) {
   catalog.load();
   const auth = createAuth(state, config);
   const installs = createInstalls(state, catalog, config);
+  let lastStockFallbackRevision;
 
   function requireConsole(req, permission = "catalog.read") {
     const user = auth.authenticate(bearer(req), permission);
@@ -81,6 +83,7 @@ function createApp(config) {
     const version = req.headers["x-kfc-native-layout"];
     const ids = new Set(productsForEditor(envelope.storeSafe).map(product => product.id));
     let revision;
+    let layoutSource;
     if (version === "1") {
       const layout = reconcileV1LayoutToCatalog(state.read().layoutV1 || defaultLayout(), ids).layout;
       const safe = nativeV1Snapshot(envelope.storeSafe, layout);
@@ -88,15 +91,35 @@ function createApp(config) {
       envelope.storeSafe = safe;
       revision = state.read().layoutV1Revision;
     } else if (version === "2") {
-      const source = state.read().layoutV2 || seedDraft(defaultLayout());
-      const layout = reconcileLayoutToCatalog(source, ids).layout;
-      const safe = { ...envelope.storeSafe, nativeStoreLayoutV2: layout };
-      if (Buffer.byteLength(JSON.stringify(safe)) > 128 * 1024)
-        error("Catalog and layout exceed the native Store v2 limit", 413);
+      const saved = state.read();
+      const baseline = reconcileV1LayoutToCatalog(saved.layoutV1 || defaultLayout(), ids).layout;
+      let layout = baseline;
+      layoutSource = "v2-stock";
+      try {
+        const active = reconcileLayoutToCatalog(saved.layoutV2 || seedDraft(baseline), ids,
+          { preservePool: true }).layout;
+        layout = compileDraftToNativeV1(active, baseline, ids);
+      } catch (cause) {
+        layoutSource = "v1-fallback";
+        if (lastStockFallbackRevision !== saved.layoutV2Revision) {
+          console.warn(`Native Store v2 revision ${saved.layoutV2Revision} cannot fit stock views: ${cause.message}`);
+          lastStockFallbackRevision = saved.layoutV2Revision;
+        }
+      }
+      let safe = nativeV1Snapshot(envelope.storeSafe, layout);
+      if (!safe && layoutSource === "v2-stock") {
+        layoutSource = "v1-fallback";
+        safe = nativeV1Snapshot(envelope.storeSafe, baseline);
+        if (lastStockFallbackRevision !== saved.layoutV2Revision) {
+          console.warn(`Native Store v2 revision ${saved.layoutV2Revision} exceeds stock visual transport`);
+          lastStockFallbackRevision = saved.layoutV2Revision;
+        }
+      }
+      if (!safe) error("Catalog and stock Store layout exceed the native limit", 413);
       envelope.storeSafe = safe;
-      revision = state.read().layoutV2Revision;
+      revision = layoutSource === "v2-stock" ? saved.layoutV2Revision : saved.layoutV1Revision;
     }
-    return { envelope, revision };
+    return { envelope, revision, layoutSource };
   }
   // A catalog that fits the manifest limit may still exceed the console's
   // smaller visual transport. Refuse it at startup and before publication.
@@ -126,16 +149,20 @@ function createApp(config) {
     }
     if (route === "/api/store/preview" && method === "GET") {
       if (url.search) error("Store preview takes no query");
-      const { envelope, revision } = projection(req, false);
+      const { envelope, revision, layoutSource } = projection(req, false);
       return send(res, 200, envelope, revision === undefined ? {} :
-        { "X-KFC-Layout-Revision": String(revision), Vary: "X-KFC-Native-Layout" });
+        { "X-KFC-Layout-Revision": String(revision),
+          ...(layoutSource ? { "X-KFC-Layout-Source": layoutSource } : {}),
+          Vary: "X-KFC-Native-Layout" });
     }
     if (route === "/api/store/projection" && method === "GET") {
       requireConsole(req);
       if (url.search) error("Store projection takes no query");
-      const { envelope, revision } = projection(req, true);
+      const { envelope, revision, layoutSource } = projection(req, true);
       return send(res, 200, envelope, revision === undefined ? {} :
-        { "X-KFC-Layout-Revision": String(revision), Vary: "X-KFC-Native-Layout" });
+        { "X-KFC-Layout-Revision": String(revision),
+          ...(layoutSource ? { "X-KFC-Layout-Source": layoutSource } : {}),
+          Vary: "X-KFC-Native-Layout" });
     }
     if (route === "/api/auth/me" && method === "GET") {
       const user = requireConsole(req);
@@ -295,12 +322,23 @@ function createApp(config) {
     if (route === "/api/admin/native-store/layout-v2/active/preview" && method === "POST") {
       const input = await body(req);
       const layout = validateDraft(input.layout, ids);
-      const snapshot = { ...projection({ headers: {} }, true).envelope.storeSafe,
-        nativeStoreLayoutV2: layout };
-      if (Buffer.byteLength(JSON.stringify(snapshot)) > 128 * 1024)
-        error("Layout exceeds the native Store v2 limit", 413);
+      const baseline = reconcileV1LayoutToCatalog(state.read().layoutV1 ||
+        defaultLayout(), ids).layout;
+      let snapshot;
+      let nativeCompatibility;
+      try {
+        const compatible = compileDraftToNativeV1(layout, baseline, ids);
+        snapshot = nativeV1Snapshot(projection({ headers: {} }, true).envelope.storeSafe,
+          compatible);
+        nativeCompatibility = snapshot ? { supported: true,
+          reason: "Fits the current Store views." } : { supported: false,
+          reason: "Layout exceeds the native Store limit." };
+      } catch (cause) {
+        nativeCompatibility = { supported: false, reason: cause.message };
+      }
       return send(res, 200, { tabs: previewDraft(layout, products),
-        bytes: Buffer.byteLength(JSON.stringify(snapshot)),
+        nativeCompatibility,
+        bytes: snapshot ? Buffer.byteLength(JSON.stringify(snapshot)) : null,
         missingProductIds: reconcileLayoutToCatalog(layout, ids).missingProductIds });
     }
     if (route === "/api/admin/native-store/layout-v2/active" && method === "PUT") {
@@ -308,10 +346,11 @@ function createApp(config) {
       if (input.activeRevision !== state.read().layoutV2Revision)
         error("Active layout changed; reload before publishing", 409);
       const layout = validateDraft(input.layout, ids);
-      const snapshot = { ...projection({ headers: {} }, true).envelope.storeSafe,
-        nativeStoreLayoutV2: layout };
-      if (Buffer.byteLength(JSON.stringify(snapshot)) > 128 * 1024)
-        error("Layout exceeds the native Store v2 limit", 413);
+      const baseline = reconcileV1LayoutToCatalog(state.read().layoutV1 ||
+        defaultLayout(), ids).layout;
+      const compatible = compileDraftToNativeV1(layout, baseline, ids);
+      if (!nativeV1Snapshot(projection({ headers: {} }, true).envelope.storeSafe,
+        compatible)) error("Layout exceeds the native Store limit", 413);
       const revision = state.update(data => {
         data.layoutV2 = layout; return ++data.layoutV2Revision;
       });

@@ -11,6 +11,6 @@ This project builds the ELF that overlays the original PS5 PlayStation Store wit
 
 ## Build from source (optional)
 
-If you prefer to compile the ELF, install the external SDK, pinned OnionHEN source, and build tools listed in the [client build guide](apps/homebrew-tab-standalone/STORE_PUBLIC_BUILD.md). Its public build command produces `apps/homebrew-tab-standalone/build-store-public/HomebrewTab.elf`, the same launcher shipped as `NativeStore.elf` in the binary release.
+If you prefer to compile the ELF, install the external SDK, pinned OnionHEN source, and build tools listed in the [client build guide](apps/native-store-client/STORE_PUBLIC_BUILD.md). Its public build command produces `apps/native-store-client/build-store-public/NativeStore.elf`, the same launcher shipped as `NativeStore.elf` in the binary release.
 
 The original Store overlay has been observed on firmware 13.20. This public client and the standalone backend have passed separate host checks but have not yet been live-tested together on a console. See [NOTICE.md](NOTICE.md) for dependency credits.

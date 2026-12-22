@@ -19,11 +19,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/git/blobs/b719003a9ce00dd1d629436f41aae0878fdef113" --jq '.content' | base64 --decode > NativeStore.elf
-          printf '%s  NativeStore.elf\n' 'a2880e554344e3f31360804131a3d30469e62972a078d4bb057af3b4fa553315' > NativeStore.elf.sha256
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/ef1a2a0ee2433f1ee2c3bbb7076d926034b1820d" --jq '.content' | base64 --decode > NativeStore.elf
+          printf '%s  NativeStore.elf\n' '4d1a60e9c890f9472a4d03b4bdd860fd0e27211b62ffb58633ecc31ae1d1fd67' > NativeStore.elf.sha256
           sha256sum --check NativeStore.elf.sha256
       - name: Publish preview release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.1.0 NativeStore.elf NativeStore.elf.sha256 client/NOTICE.md client/LICENSE --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'v0.1.0 preview' --notes-file RELEASE_NOTES.md --prerelease
+          gh release create v0.1.1 NativeStore.elf NativeStore.elf.sha256 client/NOTICE.md client/LICENSE --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'v0.1.1 preview' --notes-file RELEASE_NOTES.md --prerelease

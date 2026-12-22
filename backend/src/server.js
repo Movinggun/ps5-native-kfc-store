@@ -4,9 +4,12 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { isDeepStrictEqual } = require("node:util");
 const { loadConfig } = require("./config");
 const { createState } = require("./state");
 const { createCatalog, verifyInside } = require("./catalog");
+const { createCatalogScanner } = require("./catalog-scan");
+const { applyScanOverrides } = require("./catalog-overrides");
 const { createAuth } = require("./auth");
 const { createInstalls } = require("./installs");
 const { storeProjection, guestStoreProjection, nativeV1Snapshot } = require("./store-projection");
@@ -60,12 +63,58 @@ function publicPackage(pkg) {
   return publicRecord;
 }
 
+const EDITABLE_GAME_FIELDS = ["title", "description", "genres", "cover", "hero", "hidden"];
+function withoutGameEdits(game) {
+  return Object.fromEntries(Object.entries(game).filter(([key]) =>
+    !EDITABLE_GAME_FIELDS.includes(key)));
+}
+function catalogOverridesFromEdit(input, discovered) {
+  if (!input || input.version !== 1 || !Array.isArray(input.games) ||
+      input.games.length !== discovered.games.length)
+    error("Automatic catalog edits must keep every discovered game and package");
+  const byId = new Map(discovered.games.map(game => [game.id, game]));
+  const overrides = Object.create(null);
+  for (const game of input.games) {
+    const original = byId.get(game?.id);
+    if (!original || !isDeepStrictEqual(withoutGameEdits(game),
+        withoutGameEdits(original)))
+      error("Automatic catalog package metadata cannot be edited; switch off scanning for manual manifests");
+    const edits = {};
+    for (const field of EDITABLE_GAME_FIELDS)
+      if (Object.hasOwn(game, field) && !isDeepStrictEqual(game[field], original[field]))
+        edits[field] = game[field];
+    if (Object.keys(edits).length) overrides[game.id] = edits;
+    byId.delete(game.id);
+  }
+  if (byId.size) error("Automatic catalog edit omitted a discovered game");
+  return overrides;
+}
+
 function createApp(config) {
   const state = createState(config.dataDirectory);
   const catalog = createCatalog(config);
-  catalog.load();
+  const scanEnabled = config.scan?.enabled === true;
+  function resetGeneratedCatalog(cause) {
+    const backup = `${config.catalogFile}.stale-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+    fs.renameSync(config.catalogFile, backup);
+    console.warn(`Saved scan inventory was incompatible and was preserved at ${backup}: ${cause.message}`);
+    catalog.write({ version: 1, games: [] });
+  }
+  if (scanEnabled && !fs.existsSync(config.catalogFile)) {
+    fs.mkdirSync(path.dirname(config.catalogFile), { recursive: true });
+    catalog.write({ version: 1, games: [] });
+  } else {
+    try { catalog.load(); }
+    catch (cause) {
+      if (!scanEnabled) throw cause;
+      resetGeneratedCatalog(cause);
+    }
+  }
   const auth = createAuth(state, config);
   const installs = createInstalls(state, catalog, config);
+  const scanner = scanEnabled ? createCatalogScanner(config, catalog.read().manifest) : null;
+  let discoveredManifest = null;
+  let refreshInFlight = null;
   let lastStockFallbackRevision;
 
   function requireConsole(req, permission = "catalog.read") {
@@ -123,7 +172,56 @@ function createApp(config) {
   }
   // A catalog that fits the manifest limit may still exceed the console's
   // smaller visual transport. Refuse it at startup and before publication.
-  projection({ headers: { "x-kfc-native-layout": "2" } }, true);
+  if (catalog.read().packages.size) {
+    try { projection({ headers: { "x-kfc-native-layout": "2" } }, true); }
+    catch (cause) {
+      if (!scanEnabled) throw cause;
+      resetGeneratedCatalog(cause);
+    }
+  }
+
+  function activeTransfers() {
+    return Object.values(state.read().jobs).some(job =>
+      job.phase === "queued" || job.phase === "downloading");
+  }
+  async function refreshCatalog(force = false) {
+    if (!scanner) error("Automatic package scanning is disabled", 409);
+    if (refreshInFlight) return refreshInFlight;
+    refreshInFlight = (async () => {
+      const result = await scanner.scan({ force });
+      // A partial traversal can miss files that were already in the published
+      // catalog. Keep the entire last good snapshot until the next clean pass.
+      if (result.stats.unavailableRoots || result.stats.unreadableDirectories ||
+          result.stats.errors || result.stats.pending || result.stats.truncated)
+        return { ...result.stats, published: false, deferred: true,
+          revision: state.read().catalogRevision };
+      discoveredManifest = result.manifest;
+      const next = applyScanOverrides(discoveredManifest,
+        state.read().catalogOverrides || {}, state.read().packageOverrides || {});
+      if (isDeepStrictEqual(next, catalog.read().manifest))
+        return { ...result.stats, published: false, revision: state.read().catalogRevision };
+      const proposed = catalog.compile(next);
+      if (proposed.packages.size)
+        projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
+      if (activeTransfers())
+        return { ...result.stats, published: false, deferred: true,
+          revision: state.read().catalogRevision };
+      catalog.write(next);
+      const revision = state.update(data => ++data.catalogRevision);
+      return { ...result.stats, published: true, revision };
+    })();
+    try { return await refreshInFlight; }
+    finally { refreshInFlight = null; }
+  }
+
+  const initialScan = scanner ? refreshCatalog().catch(cause => {
+    console.error("Initial package scan failed:", cause);
+    return { error: cause.message };
+  }) : Promise.resolve(null);
+  const scanTimer = scanner ? setInterval(() => {
+    refreshCatalog().catch(cause => console.error("Package scan failed:", cause));
+  }, config.scan.intervalSeconds * 1000) : null;
+  scanTimer?.unref?.();
 
   async function handle(req, res) {
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -132,7 +230,8 @@ function createApp(config) {
     const method = req.method;
     if (route === "/api/health" && method === "GET")
       return send(res, 200, { ok: true, games: catalog.read().games.length,
-        packages: catalog.read().packages.size });
+        packages: catalog.read().packages.size,
+        ...(scanner ? { scan: scanner.status() } : {}) });
     if (route === "/api/store/console/start" && method === "POST") {
       if (url.search) error("Console start takes no query");
       requireEmpty(await body(req));
@@ -224,7 +323,8 @@ function createApp(config) {
       const ext = path.extname(ref.file).toLowerCase();
       res.writeHead(200, { "Content-Type": ext === ".png" ? "image/png" :
         ext === ".webp" ? "image/webp" : "image/jpeg",
-        "Content-Length": media.stat.size, "Cache-Control": "public, max-age=3600" });
+        "Content-Length": media.stat.size,
+        "Cache-Control": ref.directory === "scanned" ? "no-store" : "public, max-age=3600" });
       return fs.createReadStream(media.full).pipe(res);
     }
     if (method === "GET" &&
@@ -246,6 +346,15 @@ function createApp(config) {
 
   async function adminRoutes(req, res, route, method) {
     requireAdmin(req);
+    if (route === "/api/admin/scan" && method === "GET") {
+      if (!scanner) error("Automatic package scanning is disabled", 409);
+      return send(res, 200, { ...scanner.status(),
+        catalogRevision: state.read().catalogRevision });
+    }
+    if (route === "/api/admin/scan" && method === "POST") {
+      requireEmpty(await body(req));
+      return send(res, 200, await refreshCatalog(true));
+    }
     if (route === "/api/admin/catalog" && method === "GET")
       return send(res, 200, { revision: state.read().catalogRevision,
         catalog: catalog.read().manifest });
@@ -253,14 +362,63 @@ function createApp(config) {
       const input = await body(req);
       if (input.revision !== state.read().catalogRevision)
         error("Catalog changed; reload before saving", 409);
-      if (Object.values(state.read().jobs).some(job =>
-          job.phase === "queued" || job.phase === "downloading"))
+      if (activeTransfers())
         error("Wait for active package transfers before replacing the catalog", 409);
-      const proposed = catalog.compile(input.catalog);
-      projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
-      catalog.write(input.catalog);
-      const revision = state.update(data => ++data.catalogRevision);
+      if (scanner && !discoveredManifest)
+        error("Wait for the first package scan before editing the catalog", 409);
+      const scannedBase = scanner ? applyScanOverrides(discoveredManifest, {},
+        state.read().packageOverrides || {}) : null;
+      const overrides = scanner ? catalogOverridesFromEdit(input.catalog,
+        scannedBase) : null;
+      const next = scanner ? applyScanOverrides(discoveredManifest, overrides,
+        state.read().packageOverrides || {}) : input.catalog;
+      const proposed = catalog.compile(next);
+      if (proposed.packages.size)
+        projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
+      catalog.write(next);
+      const revision = state.update(data => {
+        if (scanner) data.catalogOverrides = overrides;
+        return ++data.catalogRevision;
+      });
       return send(res, 200, { revision });
+    }
+    const packageEdit = /^\/api\/admin\/packages\/([a-f0-9]{24})$/.exec(route);
+    if (packageEdit && method === "PATCH") {
+      if (!scanner) error("Package corrections require automatic scanning", 409);
+      if (!discoveredManifest) error("Wait for the first package scan", 409);
+      if (activeTransfers())
+        error("Wait for active package transfers before editing a package", 409);
+      const input = await body(req);
+      if (!Object.keys(input).length ||
+          Object.keys(input).some(key => !["type", "title", "gameId"].includes(key)))
+        error("Package edit accepts type, title, and gameId");
+      const source = discoveredManifest.games.find(game =>
+        game.packages.some(pkg => pkg.id === packageEdit[1]));
+      const original = source?.packages.find(pkg => pkg.id === packageEdit[1]);
+      if (!original) error("Discovered package not found", 404);
+      const allOverrides = structuredClone(state.read().packageOverrides || {});
+      const patch = { ...(allOverrides[packageEdit[1]] || {}) };
+      for (const field of ["type", "title", "gameId"]) {
+        if (!Object.hasOwn(input, field)) continue;
+        const value = input[field];
+        const originalValue = field === "gameId" ? source.id : original[field];
+        if (value === null || value === "" || value === originalValue) delete patch[field];
+        else patch[field] = value;
+      }
+      if (Object.keys(patch).length) allOverrides[packageEdit[1]] = patch;
+      else delete allOverrides[packageEdit[1]];
+      const next = applyScanOverrides(discoveredManifest,
+        state.read().catalogOverrides || {}, allOverrides);
+      const proposed = catalog.compile(next);
+      if (proposed.packages.size)
+        projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
+      catalog.write(next);
+      const revision = state.update(data => {
+        data.packageOverrides = allOverrides;
+        return ++data.catalogRevision;
+      });
+      return send(res, 200, { revision,
+        package: publicPackage(proposed.packages.get(packageEdit[1])) });
     }
     if (route === "/api/admin/consoles" && method === "GET")
       return send(res, 200, { items: auth.listConsoles() });
@@ -295,7 +453,8 @@ function createApp(config) {
       if (!result) error("Console not found", 404);
       return send(res, 200, { console: result });
     }
-    const products = productsForEditor(projection({ headers: {} }, true).envelope.storeSafe);
+    const products = catalog.read().packages.size ?
+      productsForEditor(projection({ headers: {} }, true).envelope.storeSafe) : [];
     const ids = new Set(products.map(product => product.id));
     if (route === "/api/admin/native-store/layout" && method === "GET") {
       const layout = state.read().layoutV1 || defaultLayout();
@@ -364,17 +523,19 @@ function createApp(config) {
       if (res.headersSent) { res.destroy(); return; }
       const status = Number.isInteger(cause.status) ? cause.status : 500;
       if (status >= 500) console.error("Store request failed:", cause);
-      send(res, status, { error: status < 500 ? cause.message : "Internal server error" });
+      send(res, status, { error: status < 500 || cause.expose === true ?
+        cause.message : "Internal server error" });
     });
   });
-  return { server, state, catalog, auth, installs };
+  server.on("close", () => { if (scanTimer) clearInterval(scanTimer); });
+  return { server, state, catalog, auth, installs, scanner, initialScan, refreshCatalog };
 }
 
 if (require.main === module) {
   const config = loadConfig();
-  const { server } = createApp(config);
-  server.listen(config.port, config.host, () =>
-    console.log(`Native Store server listening on ${config.host}:${config.port}`));
+  const { server, initialScan } = createApp(config);
+  initialScan.then(() => server.listen(config.port, config.host, () =>
+    console.log(`Native Store server listening on ${config.host}:${config.port}`)));
 }
 
 module.exports = { createApp };

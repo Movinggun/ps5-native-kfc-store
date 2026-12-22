@@ -15,6 +15,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Package the standalone backend source
+        run: cd backend && npm run release:source
       - name: Retrieve and verify the matching ELF
         env:
           GH_TOKEN: ${{ github.token }}
@@ -26,4 +31,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.1.1 NativeStore.elf NativeStore.elf.sha256 client/NOTICE.md client/LICENSE --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'v0.1.1 preview' --notes-file RELEASE_NOTES.md --prerelease
+          gh release create v0.1.2 ../releases/native-store-public-v0.1.2.tar.gz ../releases/native-store-public-v0.1.2.tar.gz.sha256 NativeStore.elf NativeStore.elf.sha256 client/NOTICE.md client/LICENSE --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'v0.1.2 preview' --notes-file RELEASE_NOTES.md --prerelease

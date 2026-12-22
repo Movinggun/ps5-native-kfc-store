@@ -101,20 +101,41 @@ function createCatalog(config) {
           invalid("Invalid or mismatched content ID");
         if (Buffer.byteLength(path.basename(file.file), "utf8") > 255)
           invalid("Package filename exceeds the native installer limit");
+        if (rawPackage.sizeBytes !== undefined &&
+            (!Number.isSafeInteger(rawPackage.sizeBytes) || rawPackage.sizeBytes < 0))
+          invalid("Invalid package size");
+        if (rawPackage.minimumFirmware !== undefined &&
+            (typeof rawPackage.minimumFirmware !== "string" ||
+             !/^(?:|\d{1,2}(?:\.\d{1,3}){1,3})$/.test(rawPackage.minimumFirmware)))
+          invalid("Invalid minimum firmware");
+        if (rawPackage.packageType !== undefined &&
+            !["fake", "official", "unknown"].includes(rawPackage.packageType))
+          invalid("Invalid package source type");
+        if (rawPackage.metadataStatus !== undefined &&
+            !["parsed", "filename", "encrypted", "unsupported", "error"].includes(rawPackage.metadataStatus))
+          invalid("Invalid package metadata status");
         const packageTitle = rawPackage.title ? string(rawPackage.title, "package title", 160) : title;
         const record = { id, kind: rawPackage.type, type: rawPackage.type,
           platform: packagePlatform, titleId, contentId, title: packageTitle,
           name: packageTitle, version: String(rawPackage.version || "").slice(0, 40),
+          ...(rawPackage.sizeBytes !== undefined ? { sizeBytes: rawPackage.sizeBytes } : {}),
+          ...(rawPackage.minimumFirmware ? { minimumFirmware: rawPackage.minimumFirmware } : {}),
+          ...(rawPackage.packageType ? { packageType: rawPackage.packageType } : {}),
+          ...(rawPackage.metadataStatus ? { metadataStatus: rawPackage.metadataStatus } : {}),
           description: game.description, file, gameId: raw.id };
         packages.set(id, record);
         game.packages.push(record);
         game[rawPackage.type === "base" ? "base" : rawPackage.type === "update" ?
           "updates" : "dlc"].push(record);
         if (rawPackage.type === "base" && !game.titleId) game.titleId = titleId;
+        if (rawPackage.type === "base" && !game.minimumFirmware && rawPackage.minimumFirmware)
+          game.minimumFirmware = rawPackage.minimumFirmware;
       }
       games.push(game);
     }
-    if (!packages.size || packages.size > 1000) invalid("Catalog needs 1–1000 packages");
+    // An empty scan is a normal first-run state while a user copies packages
+    // into a configured folder. Store projection reports this separately.
+    if (packages.size > 1000) invalid("Catalog supports at most 1000 packages");
     games.sort((a, b) => a.title.localeCompare(b.title));
     return { manifest: input, games, packages, artwork };
   }
@@ -125,7 +146,7 @@ function createCatalog(config) {
   }
   function write(input) {
     const next = compile(input);
-    const temporary = `${config.catalogFile}.${process.pid}.tmp`;
+    const temporary = `${config.catalogFile}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify(input, null, 2) + "\n", { flag: "w" });
     fs.renameSync(temporary, config.catalogFile);
     snapshot = next;

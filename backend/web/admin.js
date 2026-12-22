@@ -7,6 +7,12 @@
   let layout = null;
   let products = [];
   let idCounter = 0;
+  let scanAvailable = false;
+  let scanBusy = false;
+  let consoles = [];
+  let groups = [];
+  let groupDrafts = [];
+  let groupRevision = 0;
 
   function node(tag, className, text) {
     const item = document.createElement(tag);
@@ -34,6 +40,348 @@
     catch { throw new Error(`Server returned HTTP ${response.status}`); }
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     return data;
+  }
+  function scanMetric(label, value) {
+    const item = node("div", "scan-metric");
+    item.append(node("strong", "", String(value)), node("span", "", label));
+    return item;
+  }
+  function scanTime(value) {
+    if (!value) return "Not run yet";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "Unknown" : date.toLocaleString();
+  }
+  function renderScanStats(data) {
+    const metrics = $("scan-metrics");
+    metrics.replaceChildren(
+      scanMetric("Scan status", data.status || "Unknown"),
+      scanMetric("Indexed", data.indexed ?? 0),
+      scanMetric("Pending", data.pending ?? 0),
+      scanMetric("Skipped", data.skipped ?? 0),
+      scanMetric("Errors", data.errors ?? 0),
+      scanMetric("Catalog revision", data.catalogRevision ?? "—"),
+      scanMetric("Last run", scanTime(data.finishedAt || data.startedAt))
+    );
+  }
+  function packageEditor(game, pkg, editButton) {
+    const editor = node("form", "package-editor");
+    editor.hidden = true;
+    const type = node("select");
+    for (const kind of ["base", "update", "dlc"]) {
+      const option = node("option", "", kind === "dlc" ? "Add-on" :
+        kind[0].toUpperCase() + kind.slice(1));
+      option.value = kind;
+      type.append(option);
+    }
+    type.value = pkg.type;
+    const title = node("input");
+    title.type = "text";
+    title.maxLength = 160;
+    title.value = pkg.title || "";
+    const gameId = node("input");
+    gameId.type = "text";
+    gameId.maxLength = 80;
+    gameId.value = game.id;
+    const labeled = (label, input) => {
+      const wrapper = node("label", "package-field");
+      wrapper.append(node("span", "", label), input);
+      return wrapper;
+    };
+    const actions = node("div", "package-actions");
+    const save = node("button", "primary", "Save package");
+    save.type = "submit";
+    const cancel = button("Cancel", () => {
+      editor.hidden = true;
+      editButton.hidden = false;
+    }, "secondary");
+    actions.append(save, cancel);
+    const message = node("p", "package-error");
+    message.setAttribute("role", "alert");
+    editor.append(labeled("Package type", type),
+      labeled("Package title", title),
+      labeled("Group under game ID", gameId), actions, message);
+    editor.addEventListener("submit", async event => {
+      event.preventDefault();
+      const patch = {};
+      if (type.value !== pkg.type) patch.type = type.value;
+      if (title.value.trim() !== pkg.title) patch.title = title.value.trim();
+      if (gameId.value.trim() !== game.id) patch.gameId = gameId.value.trim();
+      if (!Object.keys(patch).length) {
+        editor.hidden = true;
+        editButton.hidden = false;
+        return;
+      }
+      save.disabled = true;
+      message.textContent = "Saving package…";
+      try {
+        await api(`/api/admin/packages/${encodeURIComponent(pkg.id)}`, "PATCH", patch);
+        await loadDiscovery();
+        try {
+          const latest = await api("/api/admin/native-store/layout-v2/active");
+          products = latest.products;
+          render();
+        } catch { /* The package edit is saved even if the layout cannot refresh. */ }
+        $("discovery-message").textContent = "Package updated. The next Store catalog refresh will include the change.";
+      } catch (cause) {
+        message.textContent = cause.message;
+      } finally { save.disabled = false; }
+    });
+    return editor;
+  }
+  function renderDiscoveredCatalog(data) {
+    const games = Array.isArray(data.catalog?.games) ? data.catalog.games : [];
+    const packageCount = games.reduce((total, game) =>
+      total + (Array.isArray(game.packages) ? game.packages.length : 0), 0);
+    $("catalog-count").textContent = `${games.length} games · ${packageCount} packages`;
+    const root = $("discovered-games");
+    const openGames = new Set([...root.querySelectorAll("details[open]")]
+      .map(item => item.dataset.gameId));
+    root.replaceChildren();
+    if (!games.length) {
+      root.append(node("p", "empty-catalog", "No packages are indexed yet. Add PKGs to a configured folder and rescan after the files finish copying."));
+      return;
+    }
+    for (const game of games) {
+      const item = node("details", "discovered-game");
+      item.dataset.gameId = game.id;
+      item.open = openGames.has(game.id);
+      const summary = node("summary");
+      const count = Array.isArray(game.packages) ? game.packages.length : 0;
+      summary.append(node("strong", "", game.title || game.id || "Untitled game"),
+        node("span", "", `${game.platform || "Unknown"} · ${game.id || ""} · ${count} ${count === 1 ? "package" : "packages"}`));
+      item.append(summary);
+      const list = node("ul", "discovered-packages");
+      for (const pkg of game.packages || []) {
+        const row = node("li");
+        const filename = pkg.file?.path || pkg.file?.file || "";
+        const info = node("div", "package-info");
+        info.append(node("strong", "", pkg.title || filename || "Package"),
+          node("span", "", [pkg.type || "package", pkg.version || "",
+            filename].filter(Boolean).join(" · ")));
+        row.append(info);
+        if (scanAvailable) {
+          const edit = button("Edit", () => {
+            editor.hidden = false;
+            edit.hidden = true;
+          }, "secondary");
+          edit.classList.add("edit-package");
+          const editor = packageEditor(game, pkg, edit);
+          row.append(edit, editor);
+        }
+        list.append(row);
+      }
+      item.append(list);
+      root.append(item);
+    }
+  }
+  async function loadDiscovery() {
+    $("discovery-message").textContent = "Checking package folders and catalog…";
+    const [scan, catalog] = await Promise.allSettled([
+      api("/api/admin/scan"), api("/api/admin/catalog")
+    ]);
+    scanAvailable = scan.status === "fulfilled";
+    $("rescan").disabled = !scanAvailable || scanBusy;
+    if (scanAvailable) renderScanStats(scan.value);
+    else $("scan-metrics").replaceChildren();
+    if (catalog.status === "fulfilled") renderDiscoveredCatalog(catalog.value);
+    else {
+      $("catalog-count").textContent = "";
+      $("discovered-games").replaceChildren();
+    }
+    const issues = [];
+    if (!scanAvailable) issues.push(`Scan status: ${scan.reason.message}`);
+    if (catalog.status !== "fulfilled")
+      issues.push(`Catalog: ${catalog.reason.message}`);
+    $("discovery-message").textContent = issues.length ? issues.join(" ") :
+      (scan.value.error || (scan.value.pending ?
+        "Some packages are still settling. Rescan after copying finishes." :
+        "Catalog is ready. Open a game to see its packages."));
+  }
+  async function rescan() {
+    if (!scanAvailable || scanBusy) return;
+    scanBusy = true;
+    $("rescan").disabled = true;
+    $("discovery-message").textContent = "Scanning package folders…";
+    try {
+      await api("/api/admin/scan", "POST", {});
+      await loadDiscovery();
+      try {
+        const latest = await api("/api/admin/native-store/layout-v2/active");
+        products = latest.products;
+        render();
+      } catch { /* The scan is complete even if layout choices cannot refresh. */ }
+    } catch (cause) {
+      $("discovery-message").textContent = cause.message;
+    } finally {
+      scanBusy = false;
+      $("rescan").disabled = !scanAvailable;
+    }
+  }
+  const ACCESS_PERMISSIONS = [
+    ["catalog.read", "Browse catalog"],
+    ["package.download", "Download packages"]
+  ];
+  function accessCheck(label, checked) {
+    const wrapper = node("label", "access-check");
+    const input = node("input");
+    input.type = "checkbox";
+    input.checked = checked;
+    wrapper.append(input, node("span", "", label));
+    return { wrapper, input };
+  }
+  function renderConsoles() {
+    const root = $("consoles");
+    root.replaceChildren();
+    $("console-count").textContent = `${consoles.length} ${consoles.length === 1 ? "console" : "consoles"}`;
+    if (!consoles.length) {
+      root.append(node("p", "empty-catalog", "No consoles have connected to this Store yet."));
+      return;
+    }
+    for (const console of consoles) {
+      const card = node("article", "access-card");
+      const heading = node("div", "access-card-heading");
+      heading.append(node("code", "", console.consoleId),
+        node("span", "access-state", console.revoked ? "Revoked" :
+          console.approved ? "Approved" : "Awaiting approval"));
+      card.append(heading);
+      if (console.revoked) {
+        root.append(card);
+        continue;
+      }
+      const form = node("form", "console-form");
+      const approved = accessCheck("Approved", !!console.approved);
+      const speed = node("input");
+      speed.type = "number";
+      speed.min = "1";
+      speed.max = "10000";
+      speed.required = true;
+      speed.value = console.speedLimitMbps;
+      const speedLabel = node("label", "access-field");
+      speedLabel.append(node("span", "", "Download speed (Mb/s)"), speed);
+      const settings = node("div", "console-settings");
+      settings.append(approved.wrapper, speedLabel);
+      const permissions = node("fieldset", "access-fieldset");
+      permissions.append(node("legend", "", "Direct permissions"));
+      const permissionInputs = ACCESS_PERMISSIONS.map(([id, label]) => {
+        const check = accessCheck(label, (console.permissions || []).includes(id));
+        permissions.append(check.wrapper);
+        return { id, input: check.input };
+      });
+      const memberships = node("fieldset", "access-fieldset");
+      memberships.append(node("legend", "", "Groups"));
+      const groupInputs = groups.map(group => {
+        const check = accessCheck(group.name,
+          (console.groups || []).includes(group.id));
+        memberships.append(check.wrapper);
+        return { id: group.id, input: check.input };
+      });
+      if (!groups.length) memberships.append(node("p", "", "No groups saved yet."));
+      const save = node("button", "primary", "Save console");
+      save.type = "submit";
+      form.append(settings, permissions, memberships, save);
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        save.disabled = true;
+        $("access-message").textContent = "Saving console access…";
+        try {
+          await api(`/api/admin/consoles/${encodeURIComponent(console.consoleId)}`,
+            "PATCH", {
+              approved: approved.input.checked,
+              speedLimitMbps: Number(speed.value),
+              permissions: permissionInputs.filter(item => item.input.checked)
+                .map(item => item.id),
+              groups: groupInputs.filter(item => item.input.checked)
+                .map(item => item.id)
+            });
+          const data = await api("/api/admin/consoles");
+          consoles = data.items;
+          renderConsoles();
+          $("access-message").textContent = "Console access saved.";
+        } catch (cause) {
+          $("access-message").textContent = cause.message;
+        } finally { save.disabled = false; }
+      });
+      card.append(form);
+      root.append(card);
+    }
+  }
+  function renderGroups() {
+    const root = $("groups");
+    root.replaceChildren();
+    if (!groupDrafts.length)
+      root.append(node("p", "empty-catalog", "No groups yet. Add one to share permissions across consoles."));
+    for (const group of groupDrafts) {
+      const card = node("div", "access-card");
+      const name = node("input");
+      name.type = "text";
+      name.maxLength = 80;
+      name.required = true;
+      name.value = group.name;
+      name.addEventListener("input", () => {
+        group.name = name.value;
+        $("groups-message").textContent = "Unsaved group changes.";
+      });
+      const label = node("label", "access-field");
+      label.append(node("span", "", `Group ${group.id}`), name);
+      card.append(label);
+      for (const [id, title] of ACCESS_PERMISSIONS) {
+        const check = accessCheck(title, group.permissions.includes(id));
+        check.input.addEventListener("change", () => {
+          group.permissions = group.permissions.filter(permission => permission !== id);
+          if (check.input.checked) group.permissions.push(id);
+          $("groups-message").textContent = "Unsaved group changes.";
+        });
+        card.append(check.wrapper);
+      }
+      root.append(card);
+    }
+  }
+  async function loadAccess() {
+    $("access-message").textContent = "Loading console access…";
+    const [consoleResult, groupResult] = await Promise.allSettled([
+      api("/api/admin/consoles"), api("/api/admin/groups")
+    ]);
+    if (groupResult.status === "fulfilled") {
+      groupRevision = groupResult.value.revision;
+      groups = groupResult.value.items;
+      groupDrafts = structuredClone(groups);
+      renderGroups();
+    }
+    if (consoleResult.status === "fulfilled") {
+      consoles = consoleResult.value.items;
+      renderConsoles();
+    }
+    const issues = [];
+    if (consoleResult.status !== "fulfilled") issues.push(consoleResult.reason.message);
+    if (groupResult.status !== "fulfilled") issues.push(groupResult.reason.message);
+    $("access-message").textContent = issues.length ? issues.join(" ") :
+      "Choose a console to change its access and download speed.";
+  }
+  function addGroup() {
+    if (groupDrafts.length >= 100) return $("groups-message").textContent =
+      "The server supports at most 100 groups.";
+    groupDrafts.push({ id: uniqueId("group", groupDrafts),
+      name: "New group", permissions: [] });
+    renderGroups();
+    $("groups-message").textContent = "Unsaved group changes. Save groups to make them available to consoles.";
+  }
+  async function saveGroups() {
+    const save = $("save-groups");
+    save.disabled = true;
+    $("groups-message").textContent = "Saving groups…";
+    try {
+      const data = await api("/api/admin/groups", "PUT", {
+        revision: groupRevision, items: groupDrafts
+      });
+      groupRevision = data.revision;
+      groups = data.items;
+      groupDrafts = structuredClone(groups);
+      renderGroups();
+      renderConsoles();
+      $("groups-message").textContent = "Groups saved.";
+    } catch (cause) {
+      $("groups-message").textContent = cause.message;
+    } finally { save.disabled = false; }
   }
   function dirty() { status("Unpublished changes. Preview, then publish when ready."); }
   function move(items, index, offset) {
@@ -216,6 +564,8 @@
       $("workspace").hidden = false;
       $("preview-panel").hidden = true;
       render(); status("Editor loaded. Changes are local until you publish.");
+      void loadDiscovery();
+      void loadAccess();
     } catch (cause) { status(cause.message, true); }
   }
   async function preview() {
@@ -261,4 +611,8 @@
   $("add-tab").addEventListener("click", addTab);
   $("preview").addEventListener("click", preview);
   $("publish").addEventListener("click", publish);
+  $("rescan").addEventListener("click", rescan);
+  $("refresh-access").addEventListener("click", loadAccess);
+  $("add-group").addEventListener("click", addGroup);
+  $("save-groups").addEventListener("click", saveGroups);
 })();

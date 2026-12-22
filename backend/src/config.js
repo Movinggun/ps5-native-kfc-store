@@ -16,9 +16,9 @@ function privateIpv4(hostname) {
     (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31);
 }
 
-function directoryMap(value, label, base) {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 32)
-    configError(`${label} must contain 1–32 named directories`);
+function directoryMap(value, label, base, minimum = 1) {
+  if (!Array.isArray(value) || value.length < minimum || value.length > 32)
+    configError(`${label} must contain ${minimum}–32 named directories`);
   const result = new Map();
   for (const item of value) {
     if (!item || !ID.test(item.id) || typeof item.path !== "string" ||
@@ -26,6 +26,29 @@ function directoryMap(value, label, base) {
     result.set(item.id, path.resolve(base, item.path));
   }
   return result;
+}
+
+function scanConfig(value) {
+  if (value === undefined) value = {};
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    configError("scan must be an object");
+  const scan = {
+    enabled: value.enabled ?? true,
+    intervalSeconds: value.intervalSeconds ?? 30,
+    settleSeconds: value.settleSeconds ?? 60,
+    maxDepth: value.maxDepth ?? 10
+  };
+  if (typeof scan.enabled !== "boolean") configError("scan.enabled must be a boolean");
+  if (!Number.isInteger(scan.intervalSeconds) || scan.intervalSeconds < 1 ||
+      scan.intervalSeconds > 3600)
+    configError("scan.intervalSeconds must be 1–3600");
+  if (!Number.isInteger(scan.settleSeconds) || scan.settleSeconds < 0 ||
+      scan.settleSeconds > 86400)
+    configError("scan.settleSeconds must be 0–86400");
+  if (!Number.isInteger(scan.maxDepth) || scan.maxDepth < 0 ||
+      scan.maxDepth > 32)
+    configError("scan.maxDepth must be 0–32");
+  return scan;
 }
 
 function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
@@ -58,12 +81,19 @@ function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
   if (typeof adminToken !== "string" ||
       !/^[A-Za-z0-9_-]{32,256}$/.test(adminToken))
     configError("set NATIVE_STORE_ADMIN_TOKEN to 32–256 random URL-safe characters");
+  const dataDirectory = path.resolve(base, input.dataDirectory);
+  const generatedArtworkDirectory = path.join(dataDirectory, "artwork");
+  const artworkDirectories = directoryMap(input.artworkDirectories ?? [],
+    "artworkDirectories", base, 0);
+  if (artworkDirectories.has("scanned"))
+    configError("artworkDirectories ID scanned is reserved for extracted PKG artwork");
+  artworkDirectories.set("scanned", generatedArtworkDirectory);
   return {
     host, port, origin: origin.origin, adminToken,
-    dataDirectory: path.resolve(base, input.dataDirectory),
+    dataDirectory,
     catalogFile: path.resolve(base, input.catalogFile),
     packageDirectories: directoryMap(input.packageDirectories, "packageDirectories", base),
-    artworkDirectories: directoryMap(input.artworkDirectories, "artworkDirectories", base),
+    artworkDirectories, generatedArtworkDirectory, scan: scanConfig(input.scan),
     autoApproveConsoles: input.autoApproveConsoles,
     defaultSpeedLimitMbps: speed
   };

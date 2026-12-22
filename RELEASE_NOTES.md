@@ -1,17 +1,24 @@
-# v0.1.1 preview
+# v0.1.2 preview
 
 This preview contains the standalone backend source in `backend/`, the native
 PlayStation Store ELF source in `client/`, and a separately downloadable
-`NativeStore.elf` asset. The ELF was built from the published client source.
-The public client project now uses `client/apps/native-store-client` throughout
-its paths and setup guide.
+`NativeStore.elf` asset. The ELF is unchanged from v0.1.1; this release adds
+server-side package discovery and admin controls.
+
+Point the backend at one or more PKG folders. It now scans them automatically,
+reads embedded PS4/PS5 metadata and artwork, and groups base games, updates,
+and add-ons. New or changed files appear after they finish copying and settle.
+The admin page shows scan status, allows rescanning, and permits package name,
+type, and game grouping corrections that survive later scans. It also manages
+console approvals, speed limits, permissions, and groups. The saved
+catalog remains available if a package folder is temporarily unavailable.
 Published editor layouts are compiled into the original PlayStation Store's
 five tabs and 35 section views. The client keeps that native composition when
 the server sends a layout-2 response; synthetic v2 panel geometry is disabled.
 The self-hosted artwork adapter now uses the configured server origin. The
 Store startup waits briefly for an in-flight catalog; allow about 20–30
 seconds after loading the ELF before opening the Store for the first time.
-This release also includes new Latest and PS5 games screenshots.
+The README includes Latest and PS5 games screenshots.
 
 **No games, PKGs, game media, or console firmware are included or distributed.**
 You must host content you are authorized to use.
@@ -22,7 +29,7 @@ been live-tested together on a console. Other firmware versions are unverified.
 
 Follow the [Quick Start](https://github.com/Movinggun/ps5-native-kfc-store#get-started) to configure the backend and
 `/data/kfcstore/server-origin.txt` on the PS5. The admin editor supports tabs,
-shelves, and console access. The `NativeStore.elf.sha256` asset verifies the ELF
+shelves, package discovery, and console access. The `NativeStore.elf.sha256` asset verifies the ELF
 download; license and third-party notices are included as separate assets.
 
 `NativeStore.elf` SHA-256:

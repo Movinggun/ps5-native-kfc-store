@@ -1,6 +1,6 @@
 # Native PlayStation Store backend
 
-This v0.1.1 preview is a standalone, source-only LAN backend for the native
+This v0.1.2 preview is a standalone, source-only LAN backend for the native
 Store overlay. It serves a self-hosted game catalog, published tab and shelf
 layouts, console access, artwork, and signed package download URLs. It has no
 dependency on the KFC Shop app, its release updater, ELF repository, themes,
@@ -11,9 +11,10 @@ DISTRIBUTED. Self-hosters must provide content they are authorized to use.**
 The two UI screenshots below are documentation captures; they are not media
 files for the server catalog.
 
-The server currently uses a manifest for package metadata. It does not scan or
-inspect PKG headers automatically. The API contract has been checked locally;
-this standalone server has not yet been validated with a
+The server scans your configured folders for PKGs and reads their embedded
+metadata and artwork to build its catalog. You do not need to enter every game
+by hand. The API contract has been checked locally; this standalone server has
+not yet been validated with a
 live PS5 installation. The original Store overlay and its ELF are prepared in
 the companion client project, not shipped in this server directory.
 
@@ -29,20 +30,19 @@ together on a console. No game PKGs come with either download.
 
 1. Install [Node.js](https://nodejs.org/) 22.13 or newer on the PC or NAS, then
    extract this source archive into a folder you control.
-2. In that folder, copy `config.example.json` to `config.json` and
-   `catalog.example.json` to `catalog.json`. Keep the originals as references.
+2. In that folder, copy `config.example.json` to `config.json`. Keep the
+   original as a reference. The server creates `catalog.json` when it scans.
 3. Edit `config.json`. Set `listen.host` to `0.0.0.0` so the PS5 can connect,
    keep or change port `4178`, and set `publicOrigin` to this computer's LAN
-   address, such as `http://172.16.1.10:4178`. Point `packageDirectories` and
-   `artworkDirectories` at folders you own. Allow that port through the host
-   firewall if needed.
-4. Put your own authorized PKGs and cover images in those folders. Edit
-   `catalog.json` to list each game and the package and artwork paths relative
-   to its named folder. You must supply the package's real `titleId` and
-   `contentId`; this server cannot read those values out of a PKG. A PS5 base
-   game uses a `PPSA` title ID, a PS4 base game uses `CUSA`, and its content ID
-   must contain the same title ID. Do not guess these values; a mismatched
-   package may be rejected by the console.
+   address, such as `http://172.16.1.10:4178`. Point `packageDirectories` at
+   the folders containing your PKGs. Allow that port through the host firewall
+   if needed. You may leave `artworkDirectories` empty: the scanner extracts
+   embedded artwork into the server's `data/artwork` folder.
+4. Put your own authorized `.pkg` files in those folders. The server scans at
+   startup and every 30 seconds. A new or changed file is listed only after it
+   has been unchanged for 60 seconds, so allow time for a copy to finish and
+   for the next scan. The scanner reads the real title ID, content ID, version,
+   package type, and embedded artwork. You do not need to fill out a catalog.
 5. In a terminal in the server folder, set an admin token and keep it private.
    These commands show it once so you can copy it into a password manager and
    the `/admin` page; do not share it.
@@ -61,8 +61,11 @@ together on a console. No game PKGs come with either download.
    ```
 
 6. Run `node src/server.js`. Open `http://<your-LAN-IP>:4178/api/health` in a
-   browser to confirm it reports `ok: true`, then open `/admin` at the same
-   address and enter the token from step 5 to edit tabs and shelves.
+   browser to confirm it reports `ok: true` and shows your game and package
+   counts. If you just copied PKGs, wait for the settle period and next scan.
+   Open `/admin` at the same address and enter the token from step 5 to edit
+   tabs and shelves, review discovered packages, and manage console access.
+   You can rescan or correct a package's title, type, or game grouping there.
 7. On the PS5, put that same `publicOrigin` on one line in
    `/data/kfcstore/server-origin.txt`, then load `NativeStore.elf` from the
    matching release using your usual jailbreak payload loader. If you prefer,
@@ -83,21 +86,23 @@ together on a console. No game PKGs come with either download.
 - Stable console IDs with passwordless enrollment. New consoles can be approved
   automatically, with a default **10 Mb/s** download limit. An administrator can
   change approval, speed, permissions, and groups for each console.
-- A manifest format that accepts up to 1,000 packages, subject to the much
-  smaller native Store projection limit. The server rejects an oversized catalog
-  at startup or publication. The practical number depends on names, artwork
-  URLs, descriptions, and layout size, and may be far below 1,000. Packages
-  and artwork resolve through
-  named directories in `config.json`; no media location is compiled into the
-  server. A package ID is derived from its configured directory and relative
-  path unless a stable ID is supplied in the manifest.
+- Automatic recursive PKG discovery from named folders in `config.json`. The
+  scanner reads embedded metadata, groups base games, updates, and add-ons,
+  and extracts embedded art. It checks again every 30 seconds by default and
+  waits for changed files to settle before indexing them. No media location is
+  compiled into the server. Package IDs stay stable across scans because they
+  derive from the configured directory ID and relative file path.
+- Up to 1,000 packages in the generated catalog, subject to the smaller native
+  Store projection limit. The practical number depends on names, artwork URLs,
+  descriptions, and layout size, and may be far below 1,000.
 - Signed, expiring installer URLs with HTTP Range and HEAD support. Install
   jobs report queued, downloading, and submitted transfer states. The console
   performs and confirms the actual installation; the server's `submitted`
   state means package transfer finished.
 - A small administrator REST API for catalog data, Store layouts, console
   access, and permission groups. The dependency-free `/admin` page edits v2
-  tabs and sections, previews the product placement, and publishes a revision.
+  tabs and sections, previews product placement, publishes a revision, shows
+  scan progress, and manages consoles, groups, and download speed limits.
 
 ### Screenshots from the working native Store overlay
 
@@ -115,32 +120,37 @@ session.
 - Node.js 22.13 or newer. There are no third-party npm runtime dependencies.
 - A server reachable by the PS5 on your LAN. Keep the administrator token
   private; use HTTPS or a trusted LAN for administration.
-- Your own authorized `.pkg` files and artwork. Configure their directories and
-  enter their metadata in `catalog.json`.
+- Your own authorized `.pkg` files. Embedded package art is extracted
+  automatically. Custom artwork can be used with a manual catalog.
 
-Copy `config.example.json` to `config.json` and `catalog.example.json` to
-`catalog.json`. Both copies are ignored by Git. Edit `listen.host`,
+Copy `config.example.json` to `config.json`. The server creates `catalog.json`
+as its scan inventory; do not add it to Git. Edit `listen.host`,
 `listen.port`, and `publicOrigin` to match the address the PS5 can reach. A
 loopback `publicOrigin` works only for local tests. Set
-`packageDirectories` and `artworkDirectories` to one or more readable folders;
-paths may be absolute or relative to `config.json`. Each entry needs a unique
-`id`. The manifest references those IDs, so it never needs to contain a server
-absolute path.
+`packageDirectories` to one or more readable folders. Paths may be absolute or
+relative to `config.json`. Each entry needs a unique `id`; it is used to keep
+package IDs stable when the server rescans. The scanner also searches nested
+folders, up to `scan.maxDepth` levels. You can leave `artworkDirectories` empty.
 
 For example, the server's config might include:
 
 ```json
 {
   "packageDirectories": [{ "id": "main", "path": "/srv/store-packages" }],
-  "artworkDirectories": [{ "id": "covers", "path": "/srv/store-covers" }]
+  "artworkDirectories": [],
+  "scan": { "enabled": true, "intervalSeconds": 30,
+    "settleSeconds": 60, "maxDepth": 10 }
 }
 ```
 
-A game can then reference `{ "directory": "main", "path": "game.pkg" }`
-for its package and `{ "directory": "covers", "file": "cover.png" }` for
-its cover. See `catalog.example.json` for the complete record shape. Supply
-the package's actual `titleId`, `contentId`, platform, type, and version; the
-server does not derive them from the file.
+For each PKG, the scanner reads the package's own title ID, content ID,
+platform, version, and type. It groups a base game with its updates and add-ons
+by title ID. Where present, it uses the embedded icon and background art.
+Metadata missing from a PKG is left blank; the server does not invent it.
+`settleSeconds` is the minimum age of a new or changed file before it is read;
+`intervalSeconds` is the time between routine scans. A file copied into a
+package folder can therefore take a little over one settle period plus one
+scan interval to appear.
 
 Set a random administrator secret of at least 32 characters outside the repo.
 For example, in PowerShell:
@@ -152,8 +162,20 @@ node src/server.js
 
 For a service, store that environment value in the service manager's protected
 configuration. `NATIVE_STORE_CONFIG` can point to a `config.json` elsewhere.
-Startup fails if the admin token, config, or catalog is absent or invalid.
-Check `GET /api/health` after startup.
+Startup fails if the admin token or config is absent or invalid. Check
+`GET /api/health` after startup to see the indexed game and package counts.
+The first scan completes before the server begins listening. With no eligible
+PKGs yet, the server starts with an empty catalog and scans again at the
+configured interval.
+
+To maintain a catalog by hand instead, set `scan.enabled` to `false`, copy
+`catalog.example.json` to `catalog.json`, and edit that file. It needs the
+package's real `titleId` and `contentId`; do not guess them. With automatic
+scanning enabled, `catalog.json` is generated inventory. Game presentation
+edits made through the administrator API survive rescans. The `/admin` page
+can correct package titles, types, and game grouping, as well as tab and shelf
+layouts. The example manual catalog references an `artwork` directory
+ID: add that directory to `artworkDirectories` or remove its `cover` field.
 
 The public-build console client reads its origin from
 `/data/kfcstore/server-origin.txt` on the PS5 (visible inside ShellUI as
@@ -178,8 +200,10 @@ ID should be shown in the Store UI; the secret and bearer stay native-side.
 
 ## Administrator workflow
 
-Open `/admin` in a browser to edit tab and shelf labels, visibility and order,
-product pools, featured and pinned games, and compatible section placement.
+Open `/admin` in a browser to review discovered packages, edit tab and shelf
+labels, visibility and order, product pools, featured and pinned games, and
+compatible section placement. The Console access panel lets you approve
+consoles, set their speed limits, assign permissions, and manage groups.
 The published Store uses its existing five tabs and 35 section views; custom
 panel sizes and extra native views cannot be published in this release. Enter the
 admin token there. The page keeps it in memory only and clears it on reload.
@@ -190,17 +214,24 @@ draft on the server; keep an external copy of a layout you are still editing.
 All `/api/admin/*` requests require `Authorization: Bearer <admin token>`.
 Read the current revision before updating; a stale revision returns HTTP 409.
 
-1. `GET /api/admin/catalog` returns the manifest and its revision. Edit the
-   manifest and `PUT /api/admin/catalog` with
-   `{ "revision": 0, "catalog": { ... } }`.
-2. `GET /api/admin/native-store/layout-v2/active` returns the current v2
+1. `GET /api/admin/scan` shows the scanner's status. `POST /api/admin/scan`
+   requests a metadata rescan. Routine scans run every 30 seconds by default;
+   a forced scan still waits for recently changed files to settle.
+2. `GET /api/admin/catalog` returns the current catalog and its revision. With
+   `scan.enabled: false`, you can edit it and `PUT /api/admin/catalog` with
+   `{ "revision": 0, "catalog": { ... } }`. With scanning enabled, this PUT
+   accepts game presentation edits and preserves them across rescans; package
+   identity and file fields remain controlled by PKG discovery. Use
+   `PATCH /api/admin/packages/<package-id>` with `type`, `title`, or `gameId`
+   to correct classification, naming, or grouping.
+3. `GET /api/admin/native-store/layout-v2/active` returns the current v2
    layout, products, and revision. Edit `layout.tabs` and its sections, then
    `PUT /api/admin/native-store/layout-v2/active` with
    `{ "activeRevision": 0, "layout": { ... } }`.
-3. `GET /api/admin/consoles` lists console IDs and access. Send
+4. `GET /api/admin/consoles` lists console IDs and access. Send
    `PATCH /api/admin/consoles/<console-id>` with fields such as
    `{ "approved": true, "speedLimitMbps": 20 }`.
-4. `GET /api/admin/groups` and `PUT /api/admin/groups` manage named groups.
+5. `GET /api/admin/groups` and `PUT /api/admin/groups` manage named groups.
    Each group grants `catalog.read` and/or `package.download`; assign group
    IDs through the console patch route. Direct per-console permissions are
    also supported.
@@ -252,7 +283,7 @@ working installation while scanning the source files. To inspect an exported
 release directory strictly, run
 `node scripts/check-release.js --release-dir /path/to/export`.
 Run `npm run release:source` to build a deterministic, source-only
-`native-store-public-v0.1.0.tar.gz` and adjacent SHA-256 file in the workspace
+`native-store-public-v0.1.2.tar.gz` and adjacent SHA-256 file in the workspace
 `releases/` directory. The archive is assembled from an explicit allowlist and
 is not uploaded to GitHub or npm by this command.
 Before any release, review the staged file list and search it for addresses,

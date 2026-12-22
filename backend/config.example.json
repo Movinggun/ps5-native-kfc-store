@@ -6,9 +6,13 @@
   "packageDirectories": [
     { "id": "packages", "path": "./media/packages" }
   ],
-  "artworkDirectories": [
-    { "id": "artwork", "path": "./media/artwork" }
-  ],
+  "artworkDirectories": [],
+  "scan": {
+    "enabled": true,
+    "intervalSeconds": 30,
+    "settleSeconds": 60,
+    "maxDepth": 10
+  },
   "autoApproveConsoles": true,
   "defaultSpeedLimitMbps": 10
 }

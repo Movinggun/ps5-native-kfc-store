@@ -1,10 +1,10 @@
 :root{color-scheme:dark;font-family:Inter,ui-sans-serif,system-ui,Segoe UI,sans-serif;background:#080d18;color:#f4f7ff}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 70% 0%,#1b2a52 0,#080d18 45%);min-height:100vh}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:radial-gradient(circle at 70% 0%,#1b2a52 0,#080d18 45%);min-height:100vh}
 main{width:min(1180px,calc(100% - 32px));margin:0 auto;padding:48px 0 96px}
 h1{font-size:clamp(2rem,4vw,3.5rem);letter-spacing:-.04em;margin:.25em 0}h2{margin:.1em 0 .5em;font-size:1.4rem}
 p{color:#b5c5dc;line-height:1.5}.eyebrow{color:#7ca6ff;text-transform:uppercase;letter-spacing:.16em;font-size:.8rem;font-weight:700}
 .intro{max-width:760px;margin-bottom:32px}.intro p:last-child{font-size:1.15rem}
-.auth,.workspace,.tab-card,.section-card,.preview{background:#10192c;border:1px solid #293c5c;border-radius:18px;padding:24px;box-shadow:0 12px 36px #0003}
+.auth,.workspace,.discovery,.access,.tab-card,.section-card,.preview{background:#10192c;border:1px solid #293c5c;border-radius:18px;padding:24px;box-shadow:0 12px 36px #0003}
 .auth-row{display:flex;align-items:end;gap:12px;flex-wrap:wrap}.auth-row label{width:100%;font-weight:600}
 input,select,textarea,button{font:inherit}input,select,textarea{background:#091121;color:#fff;border:1px solid #445978;border-radius:9px;padding:10px 12px;min-height:42px}
 input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid #80aaff;outline-offset:2px}
@@ -16,6 +16,36 @@ button:hover{background:#36517e}button:disabled{opacity:.45;cursor:not-allowed}
 .primary{background:#8eb5ff;color:#0a1424;border-color:#8eb5ff}.primary:hover{background:#b1ccff}.secondary{background:#1b2b46}
 .danger{border-color:#8d5662;color:#ffc3cb}.danger:hover{background:#542b3c}
 .workspace{margin-top:24px}.toolbar,.tab-header,.section-header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.discovery{margin-bottom:28px;background:#13213a}.discovery .toolbar p{margin:0;max-width:680px}
+.access{margin-bottom:28px;background:#13213a}.access .toolbar p{margin:0;max-width:680px}
+#access-message,#groups-message{min-height:24px;margin:16px 0;color:#b9d2ff}
+.access-columns{display:grid;grid-template-columns:1fr 1fr;gap:22px}.access-list{display:grid;align-content:start;gap:10px;max-height:650px;overflow-y:auto;margin-top:14px}
+.access-card{padding:14px;background:#0d182b;border:1px solid #2c4161;border-radius:10px}
+.access-card-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.access-card-heading code{font-size:.85rem;overflow-wrap:anywhere}.access-state{color:#b9d2ff;font-size:.83rem}
+.console-form{display:grid;gap:12px}.console-settings{display:flex;align-items:end;gap:16px;flex-wrap:wrap}
+.access-field{display:flex;flex-direction:column;gap:6px;min-width:170px;font-size:.85rem;color:#d6e3f8}
+.access-field input[type=text]{width:100%}.access-fieldset{display:flex;flex-wrap:wrap;gap:10px;border:1px solid #2c4161;border-radius:9px;padding:12px}
+.access-fieldset legend{padding:0 5px;font-size:.83rem;color:#b9d2ff}.access-fieldset p{margin:0;font-size:.83rem}
+.access-check{display:inline-flex;align-items:center;gap:7px;font-size:.85rem;color:#e4edfb}
+.access-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+#discovery-message{min-height:24px;margin:16px 0;color:#b9d2ff}
+.scan-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin:16px 0 24px}
+.scan-metric{display:flex;flex-direction:column;gap:5px;min-width:0;padding:13px;background:#0c172a;border:1px solid #2c4161;border-radius:10px}
+.scan-metric strong{font-size:1.05rem;overflow-wrap:anywhere}.scan-metric span{font-size:.8rem;color:#aabbd5}
+.catalog-heading{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;border-top:1px solid #304465;padding-top:18px}
+.catalog-heading h3{margin:0}.catalog-heading p{margin:0}
+.discovered-games{display:grid;gap:8px;max-height:550px;overflow-y:auto;margin-top:14px}
+.discovered-game{background:#0d182b;border:1px solid #2c4161;border-radius:10px;padding:0 14px}
+.discovered-game summary{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:13px 0}
+.discovered-game summary strong{color:#f4f7ff}.discovered-game summary span{color:#aabbd5;font-size:.85rem}
+.discovered-packages{list-style:none;margin:0;padding:0 0 12px;border-top:1px solid #2c4161}
+.discovered-packages li{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:10px 0;border-bottom:1px solid #233755;overflow-wrap:anywhere}
+.discovered-packages li:last-child{border-bottom:0}.package-info{display:flex;flex-direction:column;gap:4px}.discovered-packages span{font-size:.83rem;color:#aabbd5}
+.edit-package{min-height:34px;padding:6px 12px}.package-editor{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px;width:100%;margin-top:8px;padding:14px;background:#15243e;border:1px solid #3a557c;border-radius:9px}
+.package-field{display:flex;flex-direction:column;gap:5px;font-size:.85rem;color:#d6e3f8}.package-field input,.package-field select{width:100%}
+.package-actions{display:flex;align-items:end;gap:8px;flex-wrap:wrap}.package-actions button{white-space:nowrap}.package-error{grid-column:1/-1;margin:0;color:#ffd5d9}
+.empty-catalog{margin:0;padding:18px;background:#0d182b;border-radius:10px}
 .actions,.move-buttons{display:flex;gap:8px;flex-wrap:wrap}.move-buttons button{padding:6px 10px;min-height:34px}
 #status{padding:10px 14px;border-radius:9px;background:#1c2d4c;color:#cfe2ff;min-height:44px}
 #status.error{background:#482834;color:#ffd5d9}
@@ -29,4 +59,5 @@ details[open] summary{margin-bottom:16px}summary{cursor:pointer;font-weight:650;
 .field small{color:#aebcd1}.field select[multiple]{min-height:160px}.inline{display:flex;gap:9px;align-items:center}
 .add-section{margin-top:16px}.preview{margin-top:24px}.preview-tab{margin-top:18px;border-top:1px solid #324562;padding-top:15px}
 .preview-section{padding:10px 0}.preview-section h4{margin:0 0 6px}.preview-section p{margin:0}
-@media(max-width:650px){main{width:calc(100% - 20px);padding-top:24px}.auth,.workspace,.tab-card{padding:16px}.actions button{flex:1}}
+@media(max-width:800px){.access-columns{grid-template-columns:1fr}}
+@media(max-width:650px){main{width:calc(100% - 20px);padding-top:24px}.auth,.workspace,.discovery,.access,.tab-card{padding:16px}.actions button{flex:1}.discovered-game summary{align-items:flex-start;flex-direction:column}}

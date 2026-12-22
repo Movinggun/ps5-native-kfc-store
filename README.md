@@ -12,7 +12,7 @@ console firmware are included or distributed. Supply only content you are
 authorized to use.** The screenshots below are captures of the interface and
 contain illustrative cover art; they are not media supplied for hosting.
 
-This is a **v0.1.1 preview**. The client has been observed on firmware
+This is a **v0.1.2 preview**. The client has been observed on firmware
 **13.20** only. The new public backend and client have not yet been tested
 together on a console, and other firmware versions are unverified.
 
@@ -31,13 +31,19 @@ Youtube Demo: https://www.youtube.com/watch?v=fvehGI8kflM
   default 10 Mb/s download speed limit that an administrator can change.
 - Serves signed package downloads and reports install and queue status to the
   native client.
-- Reads package files and artwork from folders you configure on your server.
+- Finds PS4 and PS5 PKGs in folders you configure, reads their embedded
+  metadata and artwork, and groups base games, updates, and add-ons.
+- Lets an administrator rescan folders and correct a package's name, type, or
+  game grouping when its metadata needs adjustment.
+- Provides browser controls for console approval, download speeds, permissions,
+  and groups.
 
 ## Get started
 
 1. On a PC or NAS reachable by your jailbroken PS5, install Node.js 22.13 or
    newer. Follow the [backend quick start](backend/README.md#quick-start) to
-   set your LAN address, media folders, admin token, and catalog metadata.
+   set your LAN address, package folders, and admin token. The catalog is
+   created automatically from PKG metadata.
 2. Start the backend and open its `/admin` page to edit the Store layout.
 3. Put the backend's `publicOrigin` on one line in
    `/data/kfcstore/server-origin.txt` on the PS5. Load `NativeStore.elf` from
@@ -48,11 +54,9 @@ Youtube Demo: https://www.youtube.com/watch?v=fvehGI8kflM
    opening the original PlayStation Store. If it was opened sooner and shows
    empty cards, return Home and reopen it on the same boot.
 
-The backend does not inspect PKGs to discover game IDs. You must enter each
-package's real `titleId` and `contentId` in the catalog. The
-[backend guide](backend/README.md) explains the format, configuration, console
-access, and administrator workflow. The [client guide](client/README.md)
-explains the ELF build and PS5 setup.
+The [backend guide](backend/README.md) explains folder scanning,
+configuration, console access, and administrator controls. The
+[client guide](client/README.md) explains the ELF build and PS5 setup.
 
 ## Source, license, and credits
 

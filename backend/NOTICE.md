@@ -6,6 +6,13 @@ This standalone backend uses Node.js standard library modules only. Its
 the same workspace. The project source is distributed under GPL-3.0 in
 `LICENSE`.
 
+The PKG scanner and metadata reader are adapted from the KFC Shop backend in
+this workspace. Their PS4 and PS5 package table parsing draws on the published
+[PKG Viewer parser](https://github.com/Loopayeh/pkg-viewer) and
+[PS5 PKG Manager parser](https://github.com/itsPLK/ps5-pkg-manager/blob/main/src/pkg_parser.c).
+Those tools are credited as technical references; no game packages or media
+from them are bundled with this backend.
+
 The companion native ELF source is built separately. Its build profile uses
 these upstream components; they are **build dependencies, not games or packages
 distributed by this server**:

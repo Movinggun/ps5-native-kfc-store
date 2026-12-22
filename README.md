@@ -1,0 +1,63 @@
+# PS5 Native KFC Store
+
+An open source preview that fills the original PlayStation Store interface
+with a catalog served from your own PC or NAS. The repository has two parts:
+the [standalone backend](backend/README.md) and the
+[PS5 client source](client/README.md). The backend also has a browser editor
+for Store tabs and shelves.
+
+**Source and documentation only. No games, PKGs, standalone game artwork, or
+console firmware are included or distributed. Supply only content you are
+authorized to use.** The screenshots below are captures of the interface and
+contain illustrative cover art; they are not media supplied for hosting.
+
+This is a **v0.1.0 preview**. The client has been observed on firmware
+**13.20** only. The new public backend and client have not yet been tested
+together on a console, and other firmware versions are unverified.
+
+![Catalog in the original PlayStation Store](backend/docs/screenshots/catalog.jpg)
+
+![Subscriptions tab in the original PlayStation Store](backend/docs/screenshots/subscriptions.jpg)
+
+## What it does
+
+- Shows a self-hosted game catalog in the original PlayStation Store interface.
+- Lets an administrator rename, reorder, show, or hide tabs and shelves, and
+  choose which games appear in them.
+- Creates a console ID automatically, with optional group permissions and a
+  default 10 Mb/s download speed limit that an administrator can change.
+- Serves signed package downloads and reports install and queue status to the
+  native client.
+- Reads package files and artwork from folders you configure on your server.
+
+## Get started
+
+1. On a PC or NAS reachable by your jailbroken PS5, install Node.js 22.13 or
+   newer. Follow the [backend quick start](backend/README.md#quick-start) to
+   set your LAN address, media folders, admin token, and catalog metadata.
+2. Start the backend and open its `/admin` page to edit the Store layout.
+3. Put the backend's `publicOrigin` on one line in
+   `/data/kfcstore/server-origin.txt` on the PS5. Load `NativeStore.elf` from
+   a **matching release if one is available**; otherwise build the
+   [client source](client/README.md) and load that ELF. The compiled ELF is a
+   separate release asset, never part of the backend source archive.
+
+The backend does not inspect PKGs to discover game IDs. You must enter each
+package's real `titleId` and `contentId` in the catalog. The
+[backend guide](backend/README.md) explains the format, configuration, console
+access, and administrator workflow. The [client guide](client/README.md)
+explains the ELF build and PS5 setup.
+
+## Source, license, and credits
+
+The project source is released under [GPL-3.0](LICENSE). The backend uses
+Node.js standard library modules. The companion client is built with the
+[PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk),
+[OnionHEN](https://github.com/aydencharles/onionHEN),
+[Jansson](https://github.com/akheron/jansson),
+[libsodium](https://github.com/jedisct1/libsodium), and
+[cJSON](https://github.com/DaveGamble/cJSON). These dependencies and their
+licenses are described in the [backend notices](backend/NOTICE.md) and
+[client documentation](client/README.md). No games, PKGs, or firmware are
+part of this source repository.
+

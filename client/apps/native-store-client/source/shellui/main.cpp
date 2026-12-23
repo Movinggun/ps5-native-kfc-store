@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A small ShellUI companion with guarded Mono detours, no HEN bootstrapper.
-#if !defined(HBT_STORE_PUBLIC_BUILD) || !HBT_STORE_PUBLIC_BUILD
-#include "homebrew_catalog.hpp"
-#endif
-#include "home_reload_gate.hpp"
-#include "query_probe.hpp"
-#include "query_rewrite.hpp"
 #include "shape_probe.hpp"
 #include "store_target_retry.hpp"
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE
@@ -29,10 +23,6 @@
 #include "store_session_probe.hpp"
 #if !defined(HBT_STORE_PUBLIC_BUILD) || !HBT_STORE_PUBLIC_BUILD
 #include "store_session_path_probe.hpp"
-#endif
-#if defined(HBT_STORE_NATIVE_FOCUS_PROBE) && HBT_STORE_NATIVE_FOCUS_PROBE
-#include "store_native_focus_probe.hpp"
-#include "store_native_focus_relation.hpp"
 #endif
 #if defined(HBT_STORE_NATIVE_SCENE_PROBE) && HBT_STORE_NATIVE_SCENE_PROBE
 #include "mono_pinned_object_set.hpp"
@@ -183,11 +173,21 @@ struct MonoString;
 constexpr const char *kDir = "/user/data/HomebrewTabRuntime";
 constexpr const char *kMarker = "/user/data/HomebrewTabRuntime/loaded.pid";
 constexpr const char *kStatus = "/user/data/HomebrewTabRuntime/status.txt";
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+constexpr const char *kServerSetupMarker =
+    "/user/data/HomebrewTabRuntime/server-setup.pid";
+constexpr const char *kServerControlDir = "/user/data/KfcStoreControl";
+constexpr const char *kServerControlRequest =
+    "/user/data/KfcStoreControl/server-setup.request";
+constexpr const char *kServerChangeBootMarker =
+    "/system_tmp/HomebrewTab/server-change-pending";
+constexpr const char *kPrivateStoreRuntime = "/user/data/KfcStoreRuntime";
+constexpr const char *kPendingServerOrigin =
+    "/user/data/kfcstore/server-origin.next";
+#endif
 constexpr const char *kDisabled = "/user/data/HomebrewTab/disabled";
-constexpr const char *kEnableAutoReload =
-    "/user/data/HomebrewTab/enable_auto_reload";
-constexpr const char *kProbeReport =
-    "/user/data/HomebrewTabRuntime/query-probe.txt";
+constexpr const char *kShapeProbeReport =
+    "/user/data/HomebrewTabRuntime/shape-probe.txt";
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE
 constexpr const char *kStoreProbeDir = "/user/data/KfcStoreProbe";
 constexpr const char *kStoreExecutorReport =
@@ -201,16 +201,6 @@ constexpr const char *kStoreSessionPathsRequest =
     "/user/data/KfcStoreProbe/session-paths.request";
 constexpr const char *kStoreSessionPathsReport =
     "/user/data/KfcStoreProbe/session-paths.txt";
-#endif
-#if defined(HBT_STORE_NATIVE_FOCUS_PROBE) && HBT_STORE_NATIVE_FOCUS_PROBE
-constexpr const char *kStoreNativeFocusRequest =
-    "/user/data/KfcStoreProbe/focus-phase.request";
-constexpr const char *kStoreNativeFocusReport =
-    "/user/data/KfcStoreProbe/focus.txt";
-#if defined(HBT_STORE_NATIVE_SCENE_PROBE) && HBT_STORE_NATIVE_SCENE_PROBE
-constexpr const char *kStoreNativeSceneReport =
-    "/user/data/KfcStoreProbe/scene.txt";
-#endif
 #endif
 #if defined(HBT_STORE_SEARCH_PROBE) && HBT_STORE_SEARCH_PROBE
 constexpr const char *kStoreSearchReport =
@@ -243,7 +233,6 @@ constexpr const char *kStoreNativeSearchReport =
 #endif
 #endif
 #endif
-constexpr int kCustomLimit = 7780;
 
 using GetRootDomain = MonoDomain *(*)();
 using DomainGet = MonoDomain *(*)();
@@ -339,12 +328,6 @@ MonoDomain *g_root = nullptr;
 MonoClass *g_executor = nullptr;
 MonoMethod *g_get_name = nullptr;
 MonoMethod *g_eval = nullptr;
-MonoClassField *g_content_limit = nullptr;
-MonoClassField *g_probe_space_field = nullptr;
-MonoClassField *g_probe_switcher_field = nullptr;
-int g_probe_space_type = -1;
-int g_probe_switcher_type = -1;
-homebrew_tab::QueryProbe g_query_probe;
 homebrew_tab::ShapeProbe g_shape_probe;
 uint64_t g_probe_generation = 0;
 std::atomic<bool> g_shape_bridge_armed{false};
@@ -387,18 +370,21 @@ std::atomic<int> g_store_install_observer_status_eval{0};
 std::atomic<int> g_store_install_observer_ready_eval{0};
 std::atomic<int> g_store_install_ui_pre_bgs_scene{0};
 int current_install_scene_code();
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD && \
+    defined(HBT_STORE_NATIVE_SCENE_PROBE) && HBT_STORE_NATIVE_SCENE_PROBE
+// PUI.Application.Update is the only public-build publisher. The worker and
+// install dispatcher read this process-lifetime, expiring scene snapshot.
+homebrew_tab::StoreRecentSceneForeground g_store_ui_scene_foreground;
+std::atomic<bool> g_store_ui_sampler_armed{false};
+std::atomic<uint64_t> g_store_ui_last_sample_ms{0};
+std::atomic<unsigned> g_store_ui_sample_count{0};
+std::atomic<unsigned> g_store_ui_store_samples{0};
+std::atomic<unsigned> g_store_ui_last_kind{0};
+#endif
 #endif
 #endif
 std::atomic<uint64_t> g_shape_install_ms{0};
 std::atomic<uint64_t> g_shape_library_ms{0};
-std::vector<std::string> g_ids;
-std::string g_config_js;
-std::mutex g_catalog_mutex;
-// A full-visual Store build can continue without touching the unrelated Home
-// row query when that query target cannot be safely patched on this boot.
-std::atomic<bool> g_store_only_hook{false};
-std::atomic<bool> g_home_evaluated{false};
-std::atomic<bool> g_query_rejection_reported{false};
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE
 std::atomic<bool> g_store_executor_ready{false};
 std::atomic<bool> g_store_eval_succeeded{false};
@@ -756,28 +742,16 @@ std::atomic<bool> g_store_bgs_shim_status_received{false};
 std::array<std::atomic<std::uint32_t>, 7> g_store_bgs_shim_values{};
 #endif
 #endif
-DetourHandle g_query_hook{};
 DetourHandle g_script_hook{};
 DetourHandle g_console_hook{};
 DetourHandle g_update_hook{};
-using BuildWhere = MonoString *(*)(MonoObject *, MonoObject *);
 using RunScript = void (*)(MonoObject *, MonoObject *);
 using ConsoleLog = void (*)(MonoString *, int, void *, void *);
 using Update = void (*)(MonoObject *);
-BuildWhere g_query_original = nullptr;
 RunScript g_script_original = nullptr;
 ConsoleLog g_console_original = nullptr;
 std::atomic<Update> g_update_original{nullptr};
-MonoMethod *g_reload_method = nullptr;
-std::atomic<uint64_t> g_hooks_published_ms{0};
-std::atomic<uint64_t> g_home_started_ms{0};
-std::atomic<bool> g_reload_pending{false};
 
-#if !defined(HBT_STORE_PUBLIC_BUILD) || !HBT_STORE_PUBLIC_BUILD
-const char kHomeScript[] =
-#include "homebrew_tab_js.inc"
-    ;
-#endif
 #if defined(HBT_SHAPE_PROBE) && HBT_SHAPE_PROBE
 const char kShapeProbeScript[] =
 #include "shape_probe_js.inc"
@@ -861,15 +835,63 @@ void status(const char *message) {
   if (!ok) (void)unlink(tmp);
 }
 
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+uint64_t monotonic_ms();
+std::atomic<uint64_t> g_startup_trace_started_ms{0};
+
+// Diagnostic builds keep a short ordered trace in addition to status.txt,
+// which only contains the latest stage. The input is always a fixed literal.
+// This file is private, bounded, and absent from release builds.
+bool append_startup_trace(const char *stage, unsigned tick = 0) {
+  if (!stage || !state_dir()) return false;
+  constexpr const char *path =
+      "/user/data/HomebrewTabRuntime/startup-trace-v11.txt";
+  constexpr off_t kMaxTraceBytes = 16384;
+  const int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+  if (fd < 0) return false;
+  struct stat file{};
+  bool okay = fstat(fd, &file) == 0 && S_ISREG(file.st_mode) &&
+      file.st_nlink == 1 && (file.st_uid == 0 || file.st_uid == geteuid()) &&
+      (file.st_mode & 022) == 0 && file.st_size >= 0 &&
+      file.st_size <= kMaxTraceBytes;
+  const uint64_t now = monotonic_ms();
+  uint64_t started = g_startup_trace_started_ms.load(std::memory_order_acquire);
+  if (!started) {
+    uint64_t empty = 0;
+    (void)g_startup_trace_started_ms.compare_exchange_strong(
+        empty, now, std::memory_order_acq_rel);
+    started = g_startup_trace_started_ms.load(std::memory_order_acquire);
+  }
+  const uint64_t elapsed = now >= started ? now - started : 0;
+  char line[128]{};
+  const int length = std::snprintf(line, sizeof(line), "%llu %u %s\n",
+      static_cast<unsigned long long>(elapsed), tick, stage);
+  okay = okay && length > 0 && length < static_cast<int>(sizeof(line)) &&
+      file.st_size + length <= kMaxTraceBytes &&
+      write(fd, line, static_cast<std::size_t>(length)) == length &&
+      fsync(fd) == 0;
+  if (close(fd) != 0) okay = false;
+  return okay;
+}
+
+#define STORE_STARTUP_TRACE(stage) do { \
+  (void)append_startup_trace(stage); \
+  status("startup_trace:" stage); \
+} while (0)
+#define STORE_WORKER_TRACE(stage) do { \
+  if (trace_slow_ticks > 0 && trace_slow_ticks <= 10) \
+    (void)append_startup_trace(stage, trace_slow_ticks); \
+} while (0)
+#else
+#define STORE_STARTUP_TRACE(stage) ((void)0)
+#define STORE_WORKER_TRACE(stage) ((void)0)
+#endif
+
 bool disabled() {
   struct stat st {};
   return stat(kDisabled, &st) == 0;
 }
 
-bool auto_reload_opted_in() {
-  struct stat st {};
-  return lstat(kEnableAutoReload, &st) == 0 && S_ISREG(st.st_mode);
-}
 
 bool shape_probe_opted_in() {
 #if defined(HBT_SHAPE_PROBE) && HBT_SHAPE_PROBE
@@ -919,10 +941,350 @@ bool publish_marker(pid_t pid, uint64_t generation) {
   return ok;
 }
 
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+uint64_t monotonic_ms();
+
+bool write_server_setup_marker(pid_t pid, uint64_t generation) {
+  if (!generation || !state_dir()) return false;
+  char text[80];
+  const int length = std::snprintf(text, sizeof(text), "%d %llu\n", pid,
+      static_cast<unsigned long long>(generation));
+  if (length <= 0 || length >= static_cast<int>(sizeof(text))) return false;
+  char temporary[] = "/user/data/HomebrewTabRuntime/server-setup.XXXXXX";
+  const int fd = mkstemp(temporary);
+  if (fd < 0) return false;
+  bool okay = write(fd, text, static_cast<std::size_t>(length)) == length &&
+              fchmod(fd, 0644) == 0 && fsync(fd) == 0;
+  okay = close(fd) == 0 && okay;
+  if (okay) okay = rename(temporary, kServerSetupMarker) == 0;
+  if (!okay) (void)unlink(temporary);
+  return okay;
+}
+
+bool server_setup_requested(pid_t pid, uint64_t generation) {
+  static unsigned long long last_sequence = 0;
+  // The request file normally does not exist. Avoid opening the absent
+  // control directory on every ShellUI worker tick. The directory and opened
+  // file are still verified below if a request appears.
+  struct stat named{};
+  if (lstat(kServerControlRequest, &named) != 0) return false;
+  if (!S_ISREG(named.st_mode) || named.st_nlink != 1 ||
+      named.st_uid != 0 || (named.st_mode & 022) != 0)
+    return false;
+  const int directory = open(kServerControlDir,
+      O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if (directory < 0) return false;
+  struct stat folder{};
+  if (fstat(directory, &folder) != 0 || !S_ISDIR(folder.st_mode) ||
+      folder.st_uid != 0 || (folder.st_mode & 022) != 0) {
+    (void)close(directory);
+    return false;
+  }
+  const int fd = openat(directory, "server-setup.request", O_RDONLY | O_NOFOLLOW);
+  if (fd < 0) { (void)close(directory); return false; }
+  struct stat info{};
+  char text[96]{};
+  const bool okay = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
+      info.st_nlink == 1 && info.st_uid == 0 && (info.st_mode & 022) == 0 &&
+      info.st_size > 0 && info.st_size < static_cast<off_t>(sizeof(text)) &&
+      read(fd, text, sizeof(text) - 1) == info.st_size;
+  (void)close(fd);
+  (void)close(directory);
+  if (!okay) return false;
+  long long saved_pid = 0;
+  unsigned long long saved_generation = 0;
+  unsigned long long sequence = 0;
+  if (std::sscanf(text, "%lld %llu %llu", &saved_pid, &saved_generation,
+                  &sequence) != 3 || saved_pid != pid ||
+      saved_generation != generation || sequence <= last_sequence)
+    return false;
+  last_sequence = sequence;
+  return true;
+}
+
+bool probe_public_store_server(std::string_view origin) {
+  if (!homebrew_tab::valid_public_store_origin(origin)) return false;
+  (void)sceNetCtlInit();
+  (void)sceNetInit();
+  kfc::store_broker::Ps5HttpClient http;
+  const auto reply = http.request("GET", std::string(origin) + "/api/health",
+                                  {}, {}, 2048);
+  return reply.reached && reply.status == 200 &&
+      reply.body.find("\"ok\":true") != std::string::npos;
+}
+
+// The helper may still own an install or pairing on this boot. The editor only
+// stages a replacement; a new boot isolates the complete old private runtime
+// before binding the new origin and launching the helper.
+bool stage_public_store_change(std::string_view origin) {
+  if (mkdir("/system_tmp/HomebrewTab", 0755) != 0 && errno != EEXIST)
+    return false;
+  const int marker = open(kServerChangeBootMarker,
+      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if (marker < 0 && errno != EEXIST) return false;
+  if (marker >= 0 && close(marker) != 0) return false;
+  return homebrew_tab::stage_next_public_store_origin(origin);
+}
+
+bool activate_staged_public_store_change() {
+  STORE_STARTUP_TRACE("04a_pending_stat_begin");
+  struct stat pending_file{};
+  const int pending_stat = lstat(kPendingServerOrigin, &pending_file);
+  const int pending_stat_errno = pending_stat == 0 ? 0 : errno;
+  STORE_STARTUP_TRACE("04b_pending_stat_returned");
+  if (pending_stat != 0) return pending_stat_errno == ENOENT;
+  if (!S_ISREG(pending_file.st_mode) || pending_file.st_nlink != 1 ||
+      !homebrew_tab::public_origin_detail::trusted_owner(pending_file) ||
+      (pending_file.st_mode & 022) != 0)
+    return false;
+  STORE_STARTUP_TRACE("04c_pending_file_checked");
+  const std::string pending = homebrew_tab::read_next_public_store_origin();
+  STORE_STARTUP_TRACE("04d_pending_file_read");
+  if (pending.empty()) return false;
+  struct stat same_boot{};
+  if (lstat(kServerChangeBootMarker, &same_boot) == 0) {
+    status("server_change_waiting_for_reboot");
+    return true;
+  }
+  if (errno != ENOENT) return false;
+  const std::string current = homebrew_tab::read_public_store_origin();
+  if (pending == current && homebrew_tab::ensure_native_store_origin(
+          kPrivateStoreRuntime, pending)) {
+    return unlink(kPendingServerOrigin) == 0;
+  }
+  // A dedicated 0700 backup holds the former runtime during rollback. After
+  // successful binding we discard its pairing and identity files.
+  char backup[] = "/user/data/KfcStoreRuntime.previous.XXXXXX";
+  if (!mkdtemp(backup)) return false;
+  if (rmdir(backup) != 0) return false;
+  struct stat old{};
+  bool moved = false;
+  if (lstat(kPrivateStoreRuntime, &old) == 0) {
+    if (!S_ISDIR(old.st_mode) || !homebrew_tab::public_origin_detail::trusted_owner(old) ||
+        (old.st_mode & 077) != 0) return false;
+    if (rename(kPrivateStoreRuntime, backup) != 0) return false;
+    moved = true;
+  } else if (errno != ENOENT) return false;
+  if (homebrew_tab::ensure_native_store_origin(kPrivateStoreRuntime, pending) &&
+      homebrew_tab::write_public_store_origin(pending)) {
+    (void)unlink(kPendingServerOrigin);
+    if (moved) {
+      (void)unlink((std::string(backup) + "/pairing.json").c_str());
+      (void)unlink((std::string(backup) + "/console-identity.json").c_str());
+    }
+    return true;
+  }
+  // Undo a newly created, unused private origin. Never delete the backup.
+  (void)unlink("/user/data/KfcStoreRuntime/server-origin.txt");
+  (void)rmdir(kPrivateStoreRuntime);
+  if (moved) (void)rename(backup, kPrivateStoreRuntime);
+  return false;
+}
+
+enum class ServerSetupResult { connected, staged, cancelled, failed };
+
+ServerSetupResult save_public_store_choice(std::string_view origin,
+                                           bool first_run) {
+  if (!first_run && origin == g_store_origin) {
+    if (!homebrew_tab::clear_next_public_store_origin()) {
+      status("server_pending_change_could_not_be_cleared");
+      if (g_store_notification_target)
+        onion_notify(0, "KFC Store: could not cancel the staged server change.");
+      return ServerSetupResult::failed;
+    }
+    status("server_change_cancelled; current_server_kept");
+    if (g_store_notification_target)
+      onion_notify(0, "KFC Store: current server kept; staged change cleared.");
+    return ServerSetupResult::connected;
+  }
+  if (first_run) {
+    const char *failed_step = "unknown";
+    int failed_errno = 0;
+    if (!homebrew_tab::write_public_store_origin(origin,
+            &failed_step, &failed_errno)) {
+      char detail[160];
+      std::snprintf(detail, sizeof(detail),
+          "server_address_save_failed; step=%s errno=%d",
+          failed_step, failed_errno);
+      status(detail);
+      LOG_ERROR("Store server address save failed: step=%s errno=%d",
+                failed_step, failed_errno);
+      if (g_store_notification_target) {
+        char notice[180];
+        std::snprintf(notice, sizeof(notice),
+            "KFC Store: cannot save address (%s, error %d). Check /data/kfcstore.",
+            failed_step, failed_errno);
+        onion_notify(0, notice);
+      }
+      return ServerSetupResult::failed;
+    }
+    g_store_origin = origin;
+    if (homebrew_tab::ensure_native_store_origin(kPrivateStoreRuntime, origin))
+      return ServerSetupResult::connected;
+  }
+  if (stage_public_store_change(origin)) {
+    status("server_change_saved; reboot_then_load_ELF");
+    if (g_store_notification_target)
+      onion_notify(0, "KFC Store: server saved. Reboot, then load the ELF again.");
+    return ServerSetupResult::staged;
+  }
+  status("server_change_save_failed");
+  if (g_store_notification_target)
+    onion_notify(0, "KFC Store: server change could not be saved.");
+  return ServerSetupResult::failed;
+}
+
+ServerSetupResult prompt_public_store_server() {
+  homebrew_tab::Ps5StoreImePlatform keyboard;
+  homebrew_tab::NativeStoreLoginPrompt prompt(keyboard);
+  for (;;) {
+    if (g_store_notification_target)
+      onion_notify(0, "KFC Store: enter the backend IP and port in the PS5 keyboard.");
+    if (!prompt.open("KFC Store server IP:port or HTTPS URL", false, 128)) {
+      status("server_keyboard_unavailable; send_ELF_again_to_retry");
+      if (g_store_notification_target)
+        onion_notify(0, "KFC Store: keyboard unavailable. Send the ELF again to retry.");
+      return ServerSetupResult::failed;
+    }
+    homebrew_tab::StorePromptResult outcome;
+    const uint64_t opened_at = monotonic_ms();
+    do {
+      usleep(100000);
+      outcome = prompt.poll();
+      const uint64_t now = monotonic_ms();
+      if (outcome == homebrew_tab::StorePromptResult::open && opened_at &&
+          now >= opened_at && now - opened_at >= 120000) {
+        prompt.close_and_clear();
+        status("server_keyboard_timed_out; send_ELF_again_to_retry");
+        if (g_store_notification_target)
+          onion_notify(0, "KFC Store: keyboard timed out. Send ELF again to retry.");
+        return ServerSetupResult::failed;
+      }
+    } while (outcome == homebrew_tab::StorePromptResult::open);
+    if (outcome == homebrew_tab::StorePromptResult::cancelled) {
+      status("server_setup_cancelled; send_ELF_again_to_retry");
+      return ServerSetupResult::cancelled;
+    }
+    if (outcome != homebrew_tab::StorePromptResult::accepted) {
+      status("server_keyboard_failed; send_ELF_again_to_retry");
+      return ServerSetupResult::failed;
+    }
+    const std::string origin = homebrew_tab::normalize_public_store_origin_input(
+        prompt.take_text_and_clear());
+    if (origin.empty()) {
+      status("invalid_server_address; retry_in_keyboard");
+      if (g_store_notification_target)
+        onion_notify(0, "KFC Store: invalid address. Use a LAN IP:port or HTTPS URL.");
+      continue;
+    }
+    if (!probe_public_store_server(origin)) {
+      status("server_connection_failed; retry_in_keyboard");
+      if (g_store_notification_target)
+        onion_notify(0, "KFC Store: server did not answer /api/health. Check IP and retry.");
+      continue;
+    }
+    if (g_store_notification_target)
+      onion_notify(0, "KFC Store: server connected.");
+    return save_public_store_choice(origin, true);
+  }
+}
+
+// The editor runs one poll per normal worker tick, so an open PS5 keyboard
+// cannot pause catalog refresh, install status, Search, or queue reconciliation.
+class PublicStoreServerEditor {
+public:
+  PublicStoreServerEditor() : prompt_(keyboard_) {}
+
+  void open() {
+    if (active_) return;
+    if (!prompt_.open("KFC Store server IP:port or HTTPS URL", false, 128)) {
+      status("server_keyboard_unavailable; send_ELF_again_to_retry");
+      if (g_store_notification_target)
+        onion_notify(0, "KFC Store: keyboard unavailable. Close Store and send ELF again.");
+      return;
+    }
+    active_ = true;
+    opened_at_ = monotonic_ms();
+    if (g_store_notification_target)
+      onion_notify(0, "KFC Store: enter a new backend address. Reboot after saving.");
+  }
+
+  void tick() {
+    if (!active_) return;
+    const uint64_t now = monotonic_ms();
+    if (opened_at_ && now >= opened_at_ && now - opened_at_ >= 120000) {
+      prompt_.close_and_clear();
+      active_ = false;
+      status("server_keyboard_timed_out; send_ELF_again_to_retry");
+      if (g_store_notification_target)
+        onion_notify(0, "KFC Store: keyboard timed out. Send ELF again to retry.");
+      return;
+    }
+    const auto outcome = prompt_.poll();
+    if (outcome == homebrew_tab::StorePromptResult::open) return;
+    active_ = false;
+    if (outcome == homebrew_tab::StorePromptResult::cancelled) {
+      if (!homebrew_tab::clear_next_public_store_origin()) {
+        status("server_pending_change_could_not_be_cleared");
+        if (g_store_notification_target)
+          onion_notify(0, "KFC Store: could not cancel the staged server change.");
+        return;
+      }
+      status("server_change_cancelled; current_server_kept");
+      if (g_store_notification_target)
+        onion_notify(0, "KFC Store: current server kept; staged change cleared.");
+      return;
+    }
+    if (outcome != homebrew_tab::StorePromptResult::accepted) {
+      status("server_keyboard_failed; send_ELF_again_to_retry");
+      return;
+    }
+    const std::string origin = homebrew_tab::normalize_public_store_origin_input(
+        prompt_.take_text_and_clear());
+    if (origin.empty()) {
+      status("invalid_server_address; retry_in_keyboard");
+      if (g_store_notification_target)
+        onion_notify(0, "KFC Store: invalid address. Use a LAN IP:port or HTTPS URL.");
+      open();
+      return;
+    }
+    if (!probe_public_store_server(origin)) {
+      status("server_connection_failed; retry_in_keyboard");
+      if (g_store_notification_target)
+        onion_notify(0, "KFC Store: server did not answer /api/health. Check IP and retry.");
+      open();
+      return;
+    }
+    if (g_store_notification_target)
+      onion_notify(0, "KFC Store: server connected.");
+    (void)save_public_store_choice(origin, false);
+  }
+
+private:
+  homebrew_tab::Ps5StoreImePlatform keyboard_;
+  homebrew_tab::NativeStoreLoginPrompt prompt_;
+  bool active_ = false;
+  uint64_t opened_at_ = 0;
+};
+#endif
+
 template <typename T> bool resolve(int handle, const char *name, T &out) {
   out = reinterpret_cast<T>(kernel_dynlib_dlsym(-1, handle, name));
   return out != nullptr;
 }
+
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+void configure_store_notifications(pid_t pid) {
+  const int kernel = get_module_handle(pid, "libkernel_sys.sprx");
+  onion_notify_send_fn target = nullptr;
+  if (kernel > 0 && resolve(kernel, "sceKernelSendNotificationRequest", target)) {
+    g_store_notification_target = target;
+    onion_notify_set_send(store_notification_send);
+  } else {
+    LOG_WARN("Store notifications unavailable: sender symbol missing");
+  }
+}
+#endif
 
 bool resolve_mono(pid_t pid) {
   const int handle = get_module_handle(pid, "libmonosgen-2.0.sprx");
@@ -1055,12 +1417,10 @@ bool method_shape(const char *label, MonoMethod *method, const char *returns,
   return true;
 }
 
-bool resolve_methods(uint64_t &run_address, uint64_t &query_address) {
+bool resolve_methods(uint64_t &run_address) {
   MonoImage *react = dll_image("ReactNative.PUI.dll");
-  MonoImage *db = dll_image("Sce.Vsh.Accessor.Db.dll");
-  if (!react || !db) {
-    LOG_ERROR("Mono shape: ReactNative.PUI.dll=%d Sce.Vsh.Accessor.Db.dll=%d",
-              react != nullptr, db != nullptr);
+  if (!react) {
+    LOG_ERROR("Mono shape: ReactNative.PUI.dll missing");
     return false;
   }
   const char *ns = "ReactNative.JavaScriptCore.Executor";
@@ -1072,75 +1432,19 @@ bool resolve_methods(uint64_t &run_address, uint64_t &query_address) {
   g_get_name = g_mono.method(g_executor, "get_Name", 0);
   g_eval = g_mono.method(g_executor, "EvalScript", 2);
   MonoMethod *run = g_mono.method(g_executor, "RunScript", 1);
-  MonoClass *accessor = g_mono.klass(db, "Sce.Vsh.Accessor.Db",
-                                     "AppBrowseItemAccessor");
-  if (!accessor) {
-    LOG_ERROR("Mono shape: AppBrowseItemAccessor class missing");
-    return false;
-  }
-  MonoMethod *query = g_mono.method(accessor, "BuildWhereClause", 1);
-  std::string run_arg, bind_arg;
+  std::string run_arg;
   if (!method_shape("get_Name/0", g_get_name, "System.String") ||
       !method_shape("EvalScript/2", g_eval, "System.Void", "System.String",
                     "System.String") ||
       !method_shape("RunScript/1", run, "System.Void", nullptr, nullptr,
-                    &run_arg) ||
-      !method_shape("BuildWhereClause/1", query, "System.String", nullptr,
-                    nullptr, &bind_arg))
+                    &run_arg))
     return false;
-  LOG_INFO("Mono RunScript bundle type: %s; BuildWhereClause bind type: %s",
-           run_arg.c_str(), bind_arg.c_str());
+  LOG_INFO("Mono RunScript bundle type: %s", run_arg.c_str());
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE
   g_store_run_arg = homebrew_tab::describe_store_run_arg(run_arg);
 #endif
   run_address = g_mono.compile(run);
-  query_address = g_mono.compile(query);
-  for (MonoClass *k = accessor; k && !g_content_limit; k = g_mono.parent(k))
-    g_content_limit = g_mono.field(k, "contentLimit");
-  if (!g_content_limit) {
-    LOG_ERROR("Mono shape: contentLimit field missing");
-    return false;
-  }
-  MonoType *type = g_mono.field_type(g_content_limit);
-  char *name = type ? g_mono.type_name(type) : nullptr;
-  const bool int32_field = name && std::strcmp(name, "System.Int32") == 0;
-  if (!int32_field)
-    LOG_ERROR("Mono shape: contentLimit type=%s expected=System.Int32",
-              name ? name : "(unavailable)");
-  if (name) g_mono.free(name);
-  for (MonoClass *k = accessor; k; k = g_mono.parent(k)) {
-    if (!g_probe_space_field)
-      g_probe_space_field = g_mono.field(k, "filterTypeDispLocationSpace");
-    if (!g_probe_switcher_field)
-      g_probe_switcher_field =
-          g_mono.field(k, "filterTypeDispLocationExperienceSwitcher");
-  }
-  const auto probe_enum = [](MonoClassField *&field, int &code,
-                             const char *part) {
-    if (!field || !g_mono.type_code || !g_mono.class_from_type ||
-        !g_mono.class_is_enum || !g_mono.class_value_size) {
-      field = nullptr;
-      return;
-    }
-    MonoType *field_type = g_mono.field_type(field);
-    const std::string name = type_name(field_type);
-    const int observed = field_type ? g_mono.type_code(field_type) : -1;
-    MonoClass *field_class = observed == 0x11
-                                 ? g_mono.class_from_type(field_type)
-                                 : nullptr;
-    const bool is_enum = field_class && g_mono.class_is_enum(field_class);
-    const int size = is_enum ? g_mono.class_value_size(field_class, nullptr) : -1;
-    if (name.find(part) != std::string::npos &&
-        homebrew_tab::probe_enum_fits_raw64(observed, is_enum, size)) {
-      code = observed;
-    } else {
-      field = nullptr;
-    }
-  };
-  probe_enum(g_probe_space_field, g_probe_space_type, "DispLocationSpace");
-  probe_enum(g_probe_switcher_field, g_probe_switcher_type,
-             "ExperienceSwitcher");
-  return run_address && query_address && int32_field;
+  return run_address != 0;
 }
 
 bool foreign_jump(const uint8_t *code) {
@@ -1273,8 +1577,7 @@ bool console_method_shape(MonoMethod *method) {
 }
 
 void console_log_hook(MonoString *message, int level, void *a, void *b) {
-  // All ordinary ConsoleLog traffic is an immediate pass-through. The only
-  // diagnostic work is a short UTF-16 prefix check and fixed-slot copy.
+  // Handle known Store bridge markers before forwarding ordinary logs.
 #if defined(HBT_STORE_NATIVE_LOGIN) && HBT_STORE_NATIVE_LOGIN
   if (message && g_mono.string_length && g_mono.string_chars) {
     const int length = g_mono.string_length(message);
@@ -1889,144 +2192,232 @@ uint64_t monotonic_ms() {
          static_cast<uint64_t>(now.tv_nsec) / 1000000;
 }
 
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD && \
+    defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE && \
+    defined(HBT_STORE_NATIVE_SCENE_PROBE) && HBT_STORE_NATIVE_SCENE_PROBE
+bool read_current_nearest_app_scene(std::string &out);
+#endif
+
 // Called by PUI.Application.Update on ShellUI's managed UI thread, never by
-// the injector worker or Home's JavaScript executor. The hook is one-shot.
+// the injector worker or Home's JavaScript executor.
 void update_hook(MonoObject *instance) {
-  if (g_reload_pending.load(std::memory_order_acquire)) {
-    const uint64_t now = monotonic_ms();
-    if (!now) {
-      g_reload_pending.store(false, std::memory_order_release);
-      LOG_WARN("Home auto reload: monotonic clock unavailable; manual reload required");
-    } else if (g_home_evaluated.load(std::memory_order_acquire)) {
-      // A natural Home start already evaluated our prelude.
-      g_reload_pending.store(false, std::memory_order_release);
-    } else if (homebrew_tab::home_reload_due(
-                   now, g_hooks_published_ms.load(std::memory_order_acquire),
-                   g_home_started_ms.load(std::memory_order_acquire),
-                   g_home_evaluated.load(std::memory_order_acquire)) &&
-               g_reload_pending.exchange(false, std::memory_order_acq_rel)) {
-      // Recheck immediately before the one call; another thread may have
-      // begun Home while this Update frame was waiting for the clock.
-      if (!g_home_evaluated.load(std::memory_order_acquire) && !disabled()) {
-        MonoDomain *domain = g_mono.domain();
-        MonoString *title = domain ? g_mono.string_new(domain, "NPXS40002") : nullptr;
-        if (title && g_reload_method) {
-          void *args[] = {title};
-          MonoObject *exception = nullptr;
-          LOG_INFO("Home auto reload: applying NPXS40002 on PUI UI thread");
-          (void)g_mono.invoke(g_reload_method, nullptr, args, &exception);
-          if (exception)
-            LOG_WARN("Home auto reload: ReloadApp raised a managed exception");
-        } else {
-          LOG_WARN("Home auto reload: UI Mono domain/string unavailable; manual reload required");
-        }
-      }
-    }
-  }
   Update original = g_update_original.load(std::memory_order_acquire);
   if (original) original(instance);
-}
-
-bool reload_method_shape(MonoMethod *method) {
-  if (!method) {
-    LOG_WARN("Home auto reload: ReactApplicationSceneManager.ReloadApp/1 missing");
-    return false;
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD && \
+    defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE && \
+    defined(HBT_STORE_NATIVE_SCENE_PROBE) && HBT_STORE_NATIVE_SCENE_PROBE
+  // The managed scene getters have a main-thread contract. Capture only from
+  // this PUI Update frame, then let all native workers consume the snapshot.
+  // An unavailable result replaces a prior Store result and fails closed.
+  if (g_store_ui_sampler_armed.load(std::memory_order_acquire) &&
+      g_store_install_eval.load(std::memory_order_acquire)) {
+    const uint64_t now = monotonic_ms();
+    const uint64_t last = g_store_ui_last_sample_ms.load(
+        std::memory_order_relaxed);
+    if (now && (!last || now < last || now - last >= 100)) {
+      g_store_ui_last_sample_ms.store(now, std::memory_order_relaxed);
+      std::string scene;
+      const auto kind = read_current_nearest_app_scene(scene)
+          ? homebrew_tab::classify_store_native_scene(scene)
+          : homebrew_tab::StoreNativeSceneKind::unavailable;
+      g_store_ui_scene_foreground.publish_sample(
+          kind, std::chrono::steady_clock::now());
+      g_store_ui_last_kind.store(static_cast<unsigned>(kind),
+                                std::memory_order_release);
+      g_store_ui_sample_count.fetch_add(1, std::memory_order_release);
+      if (kind == homebrew_tab::StoreNativeSceneKind::store)
+        g_store_ui_store_samples.fetch_add(1, std::memory_order_release);
+    }
   }
-  MonoMethodSignature *signature = g_mono.method_signature(method);
-  if (!signature) return false;
-  uint32_t implementation_flags = 0;
-  const uint32_t flags = g_mono.method_flags(method, &implementation_flags);
-  void *iter = nullptr;
-  const uint32_t count = g_mono.param_count(signature);
-  const std::string returns = type_name(g_mono.return_type(signature));
-  const std::string argument = count == 1
-                                   ? type_name(g_mono.param(signature, &iter))
-                                   : std::string();
-  if ((flags & 0x0010u) && count == 1 && returns == "System.Void" &&
-      argument == "System.String")
-    return true;
-  LOG_WARN("Home auto reload: ReloadApp shape static=%d count=%u return=%s arg=%s",
-           (flags & 0x0010u) != 0, count, returns.c_str(), argument.c_str());
-  return false;
+#endif
 }
 
-// This is optional: many HENs already hook PUI.Application.Update. In that
-// case leave the Homebrew tab hooks armed and ask for a natural/manual reload.
-// Never splice our callback into a foreign hook's trampoline.
-const char *install_optional_home_reload(pid_t pid) {
-  if (g_home_evaluated.load(std::memory_order_acquire))
-    return "home_script_evaluated; auto_reload_not_needed";
+
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD && \
+    defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE && \
+    defined(HBT_STORE_NATIVE_SCENE_PROBE) && HBT_STORE_NATIVE_SCENE_PROBE
+void trace_public_store_scene_sampler(const char *stage, unsigned value = 0) {
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+  (void)append_startup_trace(stage, value);
+#else
+  (void)stage;
+  (void)value;
+#endif
+}
+
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+// Read-only fallback diagnostic. Inspect the natural focus getter target when
+// Update cannot be detoured; never call the getter or change install state.
+void probe_public_focus_scene_target(pid_t pid) {
   MonoImage *pui = dll_image("Sce.PlayStation.PUI.dll");
   if (!pui) {
-    LOG_WARN("Home auto reload: PUI image unavailable");
-    return "auto_reload_unavailable; manual_reload_required; pui_image_missing";
+    trace_public_store_scene_sampler("ui.focus_pui_image_missing");
+    return;
   }
   MonoClass *app = g_mono.klass(pui, "Sce.PlayStation.PUI", "Application");
   if (!app) {
-    LOG_WARN("Home auto reload: PUI.Application class missing");
-    return "auto_reload_unavailable; manual_reload_required; pui_class_missing";
+    trace_public_store_scene_sampler("ui.focus_application_class_missing");
+    return;
   }
-  MonoMethod *update = g_mono.method(app, "Update", 0);
-  if (!method_shape("PUI.Application.Update/0", update, "System.Void"))
-    return "auto_reload_unavailable; manual_reload_required; update_shape_unknown";
-  const uint64_t update_address = g_mono.compile(update);
+  MonoMethod *getter = g_mono.method(app, "get_FocusActiveScene", 0);
+  if (!getter) {
+    trace_public_store_scene_sampler("ui.focus_method_missing");
+    return;
+  }
+  MonoMethodSignature *signature = g_mono.method_signature(getter);
+  if (!signature) {
+    trace_public_store_scene_sampler("ui.focus_signature_missing");
+    return;
+  }
+  const unsigned parameters = g_mono.param_count(signature);
+  uint32_t implementation_flags = 0;
+  const bool is_static =
+      (g_mono.method_flags(getter, &implementation_flags) & 0x0010u) != 0;
+  const std::string returns = type_name(g_mono.return_type(signature));
+  // Preserve the observed signature shape in one bounded numeric field:
+  // low byte=parameter count; bit 8=static; bit 9=void/unknown;
+  // bit 10=return name contains Scene.
+  const unsigned shape = (parameters & 0xffu) |
+      (is_static ? 0x100u : 0u) |
+      (returns.empty() || returns == "System.Void" ? 0x200u : 0u) |
+      (returns.find("Scene") != std::string::npos ? 0x400u : 0u);
+  trace_public_store_scene_sampler("ui.focus_signature", shape);
+  if (parameters != 0 || is_static || returns.empty() ||
+      returns == "System.Void") return;
+  const uint64_t address = g_mono.compile(getter);
+  if (!address) {
+    trace_public_store_scene_sampler("ui.focus_compile_zero");
+    return;
+  }
+  char address_stage[64]{};
+  const int address_length = std::snprintf(address_stage,
+      sizeof(address_stage), "ui.focus_address_%llx",
+      static_cast<unsigned long long>(address));
+  if (address_length > 0 &&
+      address_length < static_cast<int>(sizeof(address_stage)))
+    trace_public_store_scene_sampler(address_stage);
   uint8_t original[16] = {};
-  if (!safe_target(pid, update_address, original)) {
-    LOG_WARN("Home auto reload: PUI.Update occupied or unknown; manual reload required");
-    return "auto_reload_unavailable; manual_reload_required; ui_update_occupied_or_unknown";
+  TargetCheck target_check{};
+  const bool safe = safe_target(pid, address, original, &target_check);
+  trace_public_store_scene_sampler(safe ? "ui.focus_target_safe" :
+      "ui.focus_target_reject", static_cast<unsigned>(target_check.reason));
+  char target_meta[96]{};
+  const int meta_length = std::snprintf(target_meta, sizeof(target_meta),
+      "ui.focus_target_meta_%d_%d_%d",
+      target_check.first_protection, target_check.last_protection,
+      target_check.copy_result);
+  if (meta_length > 0 && meta_length < static_cast<int>(sizeof(target_meta)))
+    trace_public_store_scene_sampler(target_meta);
+  if (target_check.copied) {
+    char hex[33]{};
+    char stage[64]{};
+    target_bytes_hex(original, true, hex);
+    const int length = std::snprintf(stage, sizeof(stage),
+        "ui.focus_first16_%s", hex);
+    if (length > 0 && length < static_cast<int>(sizeof(stage)))
+      trace_public_store_scene_sampler(stage);
   }
-  // Resolve the reload method only after proving that Update can be hooked.
-  // This avoids even opening ReactNative.Vsh.Common on a foreign-hooked HEN.
-  MonoImage *react = dll_image("ReactNative.Vsh.Common.dll");
-  MonoClass *manager = react ? g_mono.klass(
-      react, "ReactNative.Vsh.Common", "ReactApplicationSceneManager") : nullptr;
-  if (!manager) {
-    LOG_WARN("Home auto reload: ReactApplicationSceneManager unavailable");
-    return "auto_reload_unavailable; manual_reload_required; reload_class_missing";
+}
+#endif
+
+// Public Install uses exact scene evidence from the PUI UI thread. Refuse a
+// foreign Update patch instead of chaining an unknown HEN callback. The Store
+// visual hook remains available, while the scene snapshot stays unavailable.
+bool install_public_store_scene_sampler(pid_t pid) {
+  MonoImage *pui = dll_image("Sce.PlayStation.PUI.dll");
+  if (!pui) {
+    trace_public_store_scene_sampler("ui.pui_image_missing");
+    return false;
   }
-  MonoMethod *reload = g_mono.method(manager, "ReloadApp", 1);
-  if (!reload_method_shape(reload))
-    return "auto_reload_unavailable; manual_reload_required; reload_shape_unknown";
-  const uint64_t reload_address = g_mono.compile(reload);
-  const int reload_protection =
-      reload_address ? kernel_get_vmem_protection(pid, reload_address, 1) : -1;
-  if (reload_protection < 0 || !(reload_protection & PROT_EXEC)) {
-    LOG_WARN("Home auto reload: ReloadApp target is not executable");
-    return "auto_reload_unavailable; manual_reload_required; reload_target_invalid";
+  MonoClass *app = pui ? g_mono.klass(
+      pui, "Sce.PlayStation.PUI", "Application") : nullptr;
+  if (!app) {
+    trace_public_store_scene_sampler("ui.application_class_missing");
+    return false;
   }
-  if (!monotonic_ms())
-    return "auto_reload_unavailable; manual_reload_required; clock_unavailable";
-  if (g_home_evaluated.load(std::memory_order_acquire))
-    return "home_script_evaluated; auto_reload_not_needed";
-  if (!PrepareDetour(update_address, reinterpret_cast<void *>(&update_hook),
-                     &g_update_hook, false))
-    return "auto_reload_unavailable; manual_reload_required; ui_detour_prepare_failed";
+  MonoMethod *update = app ? g_mono.method(app, "Update", 0) : nullptr;
+  if (!update) {
+    trace_public_store_scene_sampler("ui.update_method_missing");
+    return false;
+  }
+  if (!method_shape("PUI.Application.Update/0", update, "System.Void")) {
+    trace_public_store_scene_sampler("ui.update_shape_unknown");
+    return false;
+  }
+  const uint64_t address = g_mono.compile(update);
+  if (!address) {
+    trace_public_store_scene_sampler("ui.update_compile_zero");
+    return false;
+  }
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+  char address_stage[64]{};
+  const int address_length = std::snprintf(address_stage,
+      sizeof(address_stage), "ui.update_address_%llx",
+      static_cast<unsigned long long>(address));
+  if (address_length > 0 &&
+      address_length < static_cast<int>(sizeof(address_stage)))
+    trace_public_store_scene_sampler(address_stage);
+#endif
+  uint8_t original[16] = {};
+  TargetCheck target_check{};
+  if (!safe_target(pid, address, original, &target_check)) {
+    trace_public_store_scene_sampler("ui.update_target_reject",
+        static_cast<unsigned>(target_check.reason));
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+    char target_meta[96]{};
+    const int meta_length = std::snprintf(target_meta, sizeof(target_meta),
+        "ui.update_target_meta_%d_%d_%d",
+        target_check.first_protection, target_check.last_protection,
+        target_check.copy_result);
+    if (meta_length > 0 && meta_length < static_cast<int>(sizeof(target_meta)))
+      trace_public_store_scene_sampler(target_meta);
+    if (target_check.copied) {
+      char hex[33]{};
+      char stage[64]{};
+      target_bytes_hex(original, true, hex);
+      const int length = std::snprintf(stage, sizeof(stage),
+          "ui.update_first16_%s", hex);
+      if (length > 0 && length < static_cast<int>(sizeof(stage)))
+        trace_public_store_scene_sampler(stage);
+    }
+#endif
+    LOG_WARN("Store scene sampler: PUI.Update occupied or unknown");
+    return false;
+  }
+  trace_public_store_scene_sampler("ui.update_target_safe");
+  if (!monotonic_ms()) {
+    trace_public_store_scene_sampler("ui.clock_unavailable");
+    return false;
+  }
+  if (!PrepareDetour(address, reinterpret_cast<void *>(&update_hook),
+                     &g_update_hook, false)) {
+    trace_public_store_scene_sampler("ui.detour_prepare_failed");
+    return false;
+  }
   if (std::memcmp(g_update_hook.patch.expected, original, sizeof(original))) {
+    trace_public_store_scene_sampler("ui.update_target_changed");
     AbortDetour(&g_update_hook);
-    return "auto_reload_unavailable; manual_reload_required; ui_target_changed";
+    return false;
   }
   g_update_original.store(reinterpret_cast<Update>(g_update_hook.trampoline),
                           std::memory_order_release);
-  g_reload_method = reload;
-  if (!g_update_original.load(std::memory_order_acquire) ||
-      !CommitDetour(&g_update_hook, false)) {
+  if (!g_update_original.load(std::memory_order_acquire)) {
+    trace_public_store_scene_sampler("ui.update_trampoline_missing");
+    AbortDetour(&g_update_hook);
+    return false;
+  }
+  if (!CommitDetour(&g_update_hook, false)) {
+    trace_public_store_scene_sampler("ui.detour_commit_failed");
     AbortDetour(&g_update_hook);
     g_update_original.store(nullptr, std::memory_order_release);
-    g_reload_method = nullptr;
-    return "auto_reload_unavailable; manual_reload_required; ui_detour_commit_failed";
+    return false;
   }
-  // The callback cannot act until this timestamp and pending flag are
-  // published, after the native patch and the two mandatory hooks exist.
-  const uint64_t published_ms = monotonic_ms();
-  if (!published_ms) {
-    LOG_WARN("Home auto reload: clock failed after hook commit; manual reload required");
-    return "auto_reload_unavailable; manual_reload_required; clock_unavailable";
-  }
-  g_hooks_published_ms.store(published_ms, std::memory_order_release);
-  g_reload_pending.store(true, std::memory_order_release);
-  LOG_INFO("Home auto reload armed on PUI UI thread; waiting 4 seconds");
-  return "auto_reload_pending; ui_thread_settle_4s";
+  trace_public_store_scene_sampler("ui.detour_committed");
+  g_store_ui_sampler_armed.store(true, std::memory_order_release);
+  LOG_INFO("Store scene sampler armed on PUI UI thread");
+  return true;
 }
+#endif
 
 std::string utf8(MonoString *s) {
   if (!s) return {};
@@ -2037,47 +2428,6 @@ std::string utf8(MonoString *s) {
   return result;
 }
 
-MonoString *build_where_hook(MonoObject *accessor, MonoObject *binds) {
-  MonoString *original = g_query_original(accessor, binds);
-  if (!original || !accessor || !g_content_limit) return original;
-  int32_t limit = 0;
-  g_mono.field_value(accessor, g_content_limit, &limit);
-  if (g_query_probe.armed()) {
-    const uint64_t now = monotonic_ms();
-    if (g_query_probe.active(now)) {
-      homebrew_tab::QueryProbe::Query sample{};
-      sample.content_limit = limit;
-      if (g_mono.string_length) sample.sql_chars = g_mono.string_length(original);
-      if (g_probe_space_field) {
-        g_mono.field_value(accessor, g_probe_space_field, &sample.space_raw);
-        sample.fields |= 1;
-      }
-      if (g_probe_switcher_field) {
-        g_mono.field_value(accessor, g_probe_switcher_field,
-                           &sample.switcher_raw);
-        sample.fields |= 2;
-      }
-      g_query_probe.query(now, sample);
-    }
-  }
-  if (limit != kCustomLimit) return original;
-  const std::string clause = utf8(original);
-  std::vector<std::string> ids;
-  {
-    std::lock_guard<std::mutex> lock(g_catalog_mutex);
-    ids = g_ids;
-  }
-  const auto changed = homebrew_tab::rewrite_custom_query(clause, ids);
-  if (!changed) {
-    // The reserved query must never fall through to an unfiltered Games row.
-    // This hook runs on the query path. Avoid repeated fsyncs if Home retries.
-    if (!g_query_rejection_reported.exchange(true, std::memory_order_relaxed))
-      status("query_shape_rejected; stock rows unchanged");
-    const std::string denied = homebrew_tab::rejected_custom_query(clause);
-    return g_mono.string_new(g_mono.domain(), denied.c_str());
-  }
-  return g_mono.string_new(g_mono.domain(), changed->c_str());
-}
 
 bool eval(MonoObject *executor, const char *script, const char *url) {
   MonoDomain *domain = g_mono.domain();
@@ -2274,10 +2624,16 @@ void inspect_store_hbc(MonoObject *bundle) {
 #endif
 
 void run_script_hook(MonoObject *executor, MonoObject *bundle) {
+  // Trace on the native worker only. fsync from a managed UI callback can
+  // stall the exact thread whose scene state we need to observe.
+  const auto trace_script = [](const char *) {};
+  trace_script("script.entry");
   MonoObject *exception = nullptr;
   MonoObject *name = g_mono.invoke(g_get_name, executor, nullptr, &exception);
+  trace_script(exception ? "script.name_exception" : "script.name_returned");
   const std::string app =
       exception ? std::string() : utf8(reinterpret_cast<MonoString *>(name));
+  trace_script("script.name_decoded");
 #if defined(HBT_STORE_SEARCH_PROBE) && HBT_STORE_SEARCH_PROBE
   const bool probe_search = homebrew_tab::is_search_executor(app);
   if (probe_search) {
@@ -2296,6 +2652,7 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
   (void)g_executor_names.record(app);
   homebrew_tab::StoreExecutorPreludeLease store_lease(g_store_prelude_gate, app);
   const bool probe_store = store_lease.active();
+  trace_script(probe_store ? "script.path_store" : "script.path_other");
 #if defined(HBT_STORE_VISUAL_PROBE) && HBT_STORE_VISUAL_PROBE
 #if defined(HBT_STORE_FULL_VISUAL) && HBT_STORE_FULL_VISUAL
   auto live_visual = probe_store ?
@@ -2778,9 +3135,9 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
             g_store_install_ui_epoch.load(std::memory_order_acquire) ==
                 install_ui.epoch;
       };
-      // FocusActiveScene may still be Home while this exact Store Elysion
-      // bundle starts. Record that timing, but native dispatch must perform
-      // a new Store scene check before any installation or consent.
+      // FocusActiveScene may still be Home while this Store Elysion bundle
+      // starts. Record the recent UI-thread sample if available. Native
+      // dispatch requires a fresh Store sample before install or consent.
       g_store_install_ui_pre_bgs_scene.store(current_install_scene_code(),
           std::memory_order_release);
       if (install_epoch_matches()) {
@@ -3098,20 +3455,6 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
 #endif
   }
 #endif
-  if (!g_store_only_hook.load(std::memory_order_acquire) &&
-      app.size() <= 256 && app.find("rnps-home") != std::string::npos) {
-    g_query_probe.start(homebrew_tab::QueryProbe::Kind::Home,
-                        monotonic_ms(), 45000);
-    g_home_started_ms.store(monotonic_ms(), std::memory_order_release);
-  } else if (app.size() <= 256 &&
-             app.find("rnps-library") != std::string::npos) {
-    g_query_probe.start(homebrew_tab::QueryProbe::Kind::Library,
-                        monotonic_ms(), 20000);
-  } else if (app.size() <= 256 &&
-             app.find("monte-carlo") != std::string::npos) {
-    g_query_probe.start(homebrew_tab::QueryProbe::Kind::MediaHub,
-                        monotonic_ms(), 20000);
-  }
 #if defined(HBT_SHAPE_PROBE) && HBT_SHAPE_PROBE
   const uint64_t shape_now = monotonic_ms();
   if (g_shape_bridge_armed.load(std::memory_order_acquire) &&
@@ -3141,30 +3484,9 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
     }
   }
 #endif
-#if !defined(HBT_STORE_PUBLIC_BUILD) || !HBT_STORE_PUBLIC_BUILD
-  if (!g_store_only_hook.load(std::memory_order_acquire) &&
-      !disabled() && app.size() <= 256 &&
-      app.find("rnps-home") != std::string::npos) {
-    // EvalScript must run on this executor's JS thread, before its bundle.
-    std::string config_js;
-    {
-      std::lock_guard<std::mutex> lock(g_catalog_mutex);
-      config_js = g_config_js;
-    }
-    if (config_js.empty()) {
-      g_script_original(executor, bundle);
-      return;
-    }
-    const bool config = eval(executor, config_js.c_str(),
-                             "homebrew-tab-config.js");
-    const bool script = config && eval(executor, kHomeScript,
-                                        "homebrew-tab.js");
-    g_home_evaluated.store(script, std::memory_order_release);
-    status(script ? "home_script_evaluated; tab_shape_unverified"
-                  : "home_script_eval_failed; stock rows unchanged");
-  }
-#endif
+  trace_script("script.original_begin");
   g_script_original(executor, bundle);
+  trace_script("script.original_return");
 #if defined(HBT_STORE_SEARCH_PROBE) && HBT_STORE_SEARCH_PROBE
   if (probe_search &&
       !g_store_search_probe_installed.load(std::memory_order_acquire)) {
@@ -3458,25 +3780,13 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
     g_store_executor_ready.store(true, std::memory_order_release);
   }
 #endif
+  trace_script("script.return");
 }
 
-#if !defined(HBT_STORE_PUBLIC_BUILD) || !HBT_STORE_PUBLIC_BUILD
-std::string config_script(const std::vector<std::string> &ids) {
-  std::string out = "globalThis.__homebrewTabConfig={ids:[";
-  for (size_t i = 0; i < ids.size(); ++i) {
-    if (i) out += ',';
-    out += '"';
-    out += ids[i]; // Catalog admits only strict ASCII title IDs.
-    out += '"';
-  }
-  out += "]};";
-  return out;
-}
-#endif
 
-bool write_probe_report(const std::string &report) {
+bool write_shape_probe_report(const std::string &report) {
   if (report.empty() || report.size() > 32 * 1024 || !state_dir()) return false;
-  char tmp[] = "/user/data/HomebrewTabRuntime/query-probe.txt.XXXXXX";
+  char tmp[] = "/user/data/HomebrewTabRuntime/shape-probe.txt.XXXXXX";
   const int fd = mkstemp(tmp);
   if (fd < 0) return false;
   bool ok = fchmod(fd, 0644) == 0;
@@ -3489,7 +3799,7 @@ bool write_probe_report(const std::string &report) {
   }
   if (ok) ok = fsync(fd) == 0;
   ok = close(fd) == 0 && ok;
-  if (ok) ok = rename(tmp, kProbeReport) == 0;
+  if (ok) ok = rename(tmp, kShapeProbeReport) == 0;
   if (!ok) unlink(tmp);
   return ok;
 }
@@ -4442,56 +4752,9 @@ bool write_store_session_paths_report(
   return ok;
 }
 #endif
-#if defined(HBT_STORE_NATIVE_FOCUS_PROBE) && HBT_STORE_NATIVE_FOCUS_PROBE
-// One-shot, generation-bound request supplied by the diagnostic operator.
-// A Store script cannot label its own foreground phase.
-int consume_store_native_focus_phase_request(unsigned expected_phase) {
-  const int fd = open(kStoreNativeFocusRequest, O_RDONLY | O_NOFOLLOW);
-  if (fd < 0) return 0;
-  struct stat info{};
-  char bytes[80]{};
-  bool valid = false;
-  if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
-      info.st_size > 0 && info.st_size < static_cast<off_t>(sizeof(bytes))) {
-    const ssize_t got = read(fd, bytes, static_cast<size_t>(info.st_size));
-    valid = got == info.st_size &&
-        homebrew_tab::store_native_focus_phase_request(
-            std::string_view(bytes, static_cast<size_t>(got)),
-            g_probe_generation, static_cast<std::uint8_t>(expected_phase));
-  }
-  (void)close(fd);
-  if (unlink(kStoreNativeFocusRequest) != 0) return 2;
-  return valid ? 1 : 2;
-}
-
-homebrew_tab::StoreNativeFocusCounts *focus_window(
-    homebrew_tab::StoreNativeFocusWindows &windows, unsigned phase) {
-  switch (phase) {
-    case 1: return &windows.home_before;
-    case 2: return &windows.store_catalog;
-    case 3: return &windows.store_detail;
-    case 4: return &windows.home_after;
-    case 5: return &windows.other_rnps;
-    default: return nullptr;
-  }
-}
-
 #if defined(HBT_STORE_NATIVE_SCENE_PROBE) && HBT_STORE_NATIVE_SCENE_PROBE
 using ScenePins = homebrew_tab::MonoPinnedObjectSet<MonoObject, 9>;
 using AppPin = homebrew_tab::MonoPinnedObjectSet<MonoObject, 1>;
-
-struct StoreNativeSceneSample {
-  // 0=ok, 1=API missing, 2=method shape, 3=managed exception,
-  // 4=null scene, 5=invalid/oversize scene text.
-  unsigned status = 1;
-  std::string shown;
-  std::string name;
-  std::string ancestry;
-  std::string nearest_app_scene;
-  // 0=ended at root, 1=field/type absent, 2=cycle/depth limit,
-  // 3=managed exception or invalid parent text.
-  unsigned ancestry_status = 1;
-};
 
 bool scene_getter_shape(MonoMethod *method, bool expect_static) {
   if (!method) return false;
@@ -4523,106 +4786,12 @@ std::string scene_text(MonoString *managed) {
   return result;
 }
 
-void sample_scene_ancestry(ScenePins &scenes,
-                           StoreNativeSceneSample &sample) {
-  for (unsigned depth = 0; depth < 8; ++depth) {
-    MonoObject *current = scenes.at(depth);
-    if (!current) { sample.ancestry_status = 3; return; }
-    MonoClass *klass = g_mono.object_class(current);
-    MonoClassField *field = nullptr;
-    for (unsigned base = 0; klass && base < 16; ++base) {
-      field = g_mono.field(klass, "superScene");
-      if (field) break;
-      klass = g_mono.parent(klass);
-    }
-    if (!field) { sample.ancestry_status = 1; return; }
-    const std::string field_type = type_name(g_mono.field_type(field));
-    if (field_type.find("Scene") == std::string::npos &&
-        field_type != "System.Object") {
-      sample.ancestry_status = 1;
-      return;
-    }
-    MonoObject *up = nullptr;
-    g_mono.field_value(current, field, &up);
-    if (!up) { sample.ancestry_status = 0; return; }
-    if (scenes.contains(up)) { sample.ancestry_status = 2; return; }
-    up = scenes.pin(up);
-    if (!up) { sample.ancestry_status = 3; return; }
-    MonoObject *exception = nullptr;
-    MonoString *managed = g_mono.object_to_string(up, &exception);
-    if (exception) { sample.ancestry_status = 3; return; }
-    const std::string shown = scene_text(managed);
-    if (shown.empty()) { sample.ancestry_status = 3; return; }
-    if (sample.nearest_app_scene.empty() &&
-        shown.ends_with(" : AppScene"))
-      sample.nearest_app_scene = shown;
-    if (!sample.ancestry.empty()) sample.ancestry += ">";
-    sample.ancestry += shown;
-  }
-  sample.ancestry_status = 2;
-}
 
-StoreNativeSceneSample sample_store_native_scene() {
-  StoreNativeSceneSample sample{};
-  if (!g_mono.object_to_string || !g_mono.attach || !g_root ||
-      !g_mono.gchandle_new || !g_mono.gchandle_get_target ||
-      !g_mono.gchandle_free ||
-      !g_mono.attach(g_root)) return sample;
-  MonoImage *pui = dll_image("Sce.PlayStation.PUI.dll");
-  MonoClass *application = pui ?
-      g_mono.klass(pui, "Sce.PlayStation.PUI", "Application") : nullptr;
-  if (!application) return sample;
-  MonoMethod *instance = g_mono.method(application, "get_Instance", 0);
-  MonoMethod *focused =
-      g_mono.method(application, "get_FocusActiveScene", 0);
-  if (!scene_getter_shape(instance, true) ||
-      !scene_getter_shape(focused, false)) {
-    sample.status = 2;
-    return sample;
-  }
-  MonoObject *exception = nullptr;
-  MonoObject *app = g_mono.invoke(instance, nullptr, nullptr, &exception);
-  if (exception) { sample.status = 3; return sample; }
-  if (!app) { sample.status = 4; return sample; }
-  AppPin app_pin(g_mono.gchandle_new, g_mono.gchandle_get_target,
-                 g_mono.gchandle_free);
-  app = app_pin.pin(app);
-  if (!app) return sample;
-  MonoObject *scene = g_mono.invoke(focused, app, nullptr, &exception);
-  if (exception) { sample.status = 3; return sample; }
-  if (!scene) { sample.status = 4; return sample; }
-  ScenePins scenes(g_mono.gchandle_new, g_mono.gchandle_get_target,
-                   g_mono.gchandle_free);
-  scene = scenes.pin(scene);
-  if (!scene) return sample;
-  MonoString *shown = g_mono.object_to_string(scene, &exception);
-  if (exception) { sample.status = 3; return sample; }
-  sample.shown = scene_text(shown);
-  if (sample.shown.ends_with(" : AppScene"))
-    sample.nearest_app_scene = sample.shown;
-  MonoClass *scene_class = g_mono.object_class(scene);
-  MonoMethod *name = scene_class ? g_mono.method(scene_class, "get_Name", 0)
-                                 : nullptr;
-  if (name && scene_getter_shape(name, false) &&
-      type_name(g_mono.return_type(g_mono.method_signature(name))) ==
-          "System.String") {
-    exception = nullptr;
-    MonoObject *value = g_mono.invoke(name, scene, nullptr, &exception);
-    if (!exception && value)
-      sample.name = scene_text(reinterpret_cast<MonoString *>(value));
-  }
-  sample_scene_ancestry(scenes, sample);
-  sample.status = sample.shown.empty() ? 5 : 0;
-  return sample;
-}
-
-// Only the existing ShellUI worker and RunScript callers may invoke this
-// managed PUI scene walk. The dedicated install dispatcher consumes a fresh
-// native snapshot published by this worker instead.
+// Only PUI.Application.Update may invoke this managed scene walk in a public
+// build. The worker and install dispatcher consume its expiring snapshot.
 [[maybe_unused]] bool read_current_nearest_app_scene(std::string &out) {
-  // The Store worker publishes scene snapshots while RunScript may inspect
-  // focus during bundle startup. Refuse a concurrent read without waiting on
-  // the other thread: a managed getter might need the UI thread to progress.
+  // Refuse a concurrent read without waiting on another thread. A managed
+  // getter may itself need the UI thread to progress.
   static std::mutex scene_read_mutex;
   std::unique_lock<std::mutex> scene_lock(scene_read_mutex,
                                           std::try_to_lock);
@@ -4699,15 +4868,13 @@ StoreNativeSceneSample sample_store_native_scene() {
 }
 
 #if defined(HBT_STORE_INSTALL_EXPERIMENT) && HBT_STORE_INSTALL_EXPERIMENT
-class StoreNativeSceneReaderPs5 final :
-    public homebrew_tab::StoreNativeSceneReader {
-public:
-  bool read_nearest_app_scene(std::string &scene) override {
-    return read_current_nearest_app_scene(scene);
-  }
-};
 #if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
 int current_install_scene_code() {
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+  // The first Store RunScript may precede the next PUI.Update frame. This is
+  // diagnostic only; authorization requires a later fresh UI-thread sample.
+  return g_store_ui_scene_foreground.is_current_store() ? 1 : 0;
+#else
   std::string scene;
   if (!read_current_nearest_app_scene(scene)) return 0;
   if (homebrew_tab::classify_store_native_scene(scene) ==
@@ -4715,140 +4882,13 @@ int current_install_scene_code() {
   if (scene == "Render.NPXS40002 : AppScene") return 2;
   if (scene == "Render.NPXS40071 : AppScene") return 3;
   return 4;
+#endif
 }
 #endif
 #endif
 
-using SceneWindows = std::array<std::array<StoreNativeSceneSample, 3>, 5>;
-
-bool write_store_native_scene_report(const SceneWindows &windows,
-                                     unsigned completed, unsigned active,
-                                     unsigned settle, unsigned samples,
-                                     unsigned rejected) {
-  if (mkdir(kStoreProbeDir, 0755) < 0 && errno != EEXIST) return false;
-  struct stat dir{};
-  if (lstat(kStoreProbeDir, &dir) != 0 || !S_ISDIR(dir.st_mode) ||
-      S_ISLNK(dir.st_mode)) return false;
-  std::string body = "pid=" + std::to_string(getpid()) + "\n" +
-      "generation=" + std::to_string(g_probe_generation) + "\n" +
-      "completed=" + std::to_string(completed) + "\n" +
-      "next_phase=" + std::to_string(completed < 5 ? completed + 1 : 0) +
-      "\nactive=" + std::to_string(active) + "\n" +
-      "settle=" + std::to_string(settle) + "\n" +
-      "samples=" + std::to_string(samples) + "\n" +
-      "rejected_requests=" + std::to_string(rejected) + "\n";
-  for (unsigned phase = 0; phase < 5; ++phase) {
-    for (unsigned index = 0; index < 3; ++index) {
-      if (phase + 1 > completed && phase + 1 != active) continue;
-      if (phase + 1 == active && index >= samples) continue;
-      const auto &item = windows[phase][index];
-      body += "phase" + std::to_string(phase + 1) + "_sample" +
-          std::to_string(index + 1) + "=" + std::to_string(item.status) +
-          "|" + item.shown + "|" + item.name + "|" +
-          std::to_string(static_cast<unsigned>(
-              homebrew_tab::classify_store_native_scene(item.shown))) + "|" +
-          std::to_string(item.ancestry_status) + "|" +
-          (index == 0 ? item.ancestry : std::string()) + "\n";
-    }
-  }
-  unsigned assessment = 0; // 0=incomplete, 1=failed, 2=separated
-  if (completed == 5) {
-    assessment = 2;
-    for (unsigned phase = 0; phase < 5; ++phase)
-      for (const auto &item : windows[phase]) {
-        const auto kind = homebrew_tab::classify_store_native_scene(item.shown);
-        const bool expect_store = phase == 1 || phase == 2;
-        if (item.status != 0 || (kind == homebrew_tab::StoreNativeSceneKind::store)
-                != expect_store) assessment = 1;
-      }
-  }
-  body += "assessment=" + std::to_string(assessment) +
-      "\ninstall_enabled=0\n";
-  if (body.size() > 8192) return false;
-  char tmp[] = "/user/data/KfcStoreProbe/scene.txt.XXXXXX";
-  const int fd = mkstemp(tmp);
-  if (fd < 0) return false;
-  bool ok = fchmod(fd, 0644) == 0;
-  size_t done = 0;
-  while (ok && done < body.size()) {
-    const ssize_t n = write(fd, body.data() + done, body.size() - done);
-    if (n > 0) done += static_cast<size_t>(n);
-    else if (n < 0 && errno == EINTR) continue;
-    else ok = false;
-  }
-  if (ok) ok = fsync(fd) == 0;
-  ok = close(fd) == 0 && ok;
-  if (ok) ok = rename(tmp, kStoreNativeSceneReport) == 0;
-  if (!ok) (void)unlink(tmp);
-  return ok;
-}
 #endif
 
-void append_focus_counts(std::string &body, const char *name,
-                         const homebrew_tab::StoreNativeFocusCounts &counts) {
-  body += name;
-  body += '=';
-  for (std::uint32_t value : {counts.unavailable, counts.invalid_app_mapping,
-       counts.aliased_app_mapping, counts.store_candidate, counts.home,
-       counts.other}) {
-    if (body.back() != '=') body += ',';
-    body += std::to_string(value);
-  }
-  body += '\n';
-}
-
-bool write_store_native_focus_report(
-    const homebrew_tab::StoreNativeFocusWindows &windows,
-    const homebrew_tab::StoreNativeFocusRelationWindows &relation,
-    unsigned completed, unsigned active, unsigned settle, unsigned samples,
-    unsigned rejected) {
-  if (mkdir(kStoreProbeDir, 0755) < 0 && errno != EEXIST) return false;
-  struct stat dir{};
-  if (lstat(kStoreProbeDir, &dir) != 0 || !S_ISDIR(dir.st_mode) ||
-      S_ISLNK(dir.st_mode)) return false;
-  std::string body = "pid=" + std::to_string(getpid()) + "\n" +
-      "generation=" + std::to_string(g_probe_generation) + "\n" +
-      "completed=" + std::to_string(completed) + "\n" +
-      "next_phase=" + std::to_string(completed < 5 ? completed + 1 : 0) +
-      "\nactive=" + std::to_string(active) + "\n" +
-      "settle=" + std::to_string(settle) + "\n" +
-      "samples=" + std::to_string(samples) + "\n" +
-      "rejected_requests=" + std::to_string(rejected) + "\n" +
-      "assessment=" + std::to_string(static_cast<unsigned>(
-          homebrew_tab::assess_store_native_focus_windows(windows))) + "\n" +
-      "relation_assessment=" + std::to_string(static_cast<unsigned>(
-          homebrew_tab::assess_store_native_focus_relation(relation))) + "\n" +
-      "first48_assessment=" + std::to_string(static_cast<unsigned>(
-          homebrew_tab::assess_store_native_focus_prefix_relation(
-              relation, homebrew_tab::StoreNativeFocusBuffer::first))) + "\n" +
-      "second48_assessment=" + std::to_string(static_cast<unsigned>(
-          homebrew_tab::assess_store_native_focus_prefix_relation(
-              relation, homebrew_tab::StoreNativeFocusBuffer::second))) + "\n";
-  append_focus_counts(body, "home_before", windows.home_before);
-  append_focus_counts(body, "store_catalog", windows.store_catalog);
-  append_focus_counts(body, "store_detail", windows.store_detail);
-  append_focus_counts(body, "home_after", windows.home_after);
-  append_focus_counts(body, "other_rnps", windows.other_rnps);
-  body += "install_enabled=0\n";
-  if (body.size() > 1024) return false;
-  char tmp[] = "/user/data/KfcStoreProbe/focus.txt.XXXXXX";
-  const int fd = mkstemp(tmp);
-  if (fd < 0) return false;
-  bool ok = fchmod(fd, 0644) == 0;
-  size_t done = 0;
-  while (ok && done < body.size()) {
-    const ssize_t n = write(fd, body.data() + done, body.size() - done);
-    if (n > 0) done += static_cast<size_t>(n);
-    else if (n < 0 && errno == EINTR) continue;
-    else ok = false;
-  }
-  if (ok) ok = fsync(fd) == 0;
-  ok = close(fd) == 0 && ok;
-  if (ok) ok = rename(tmp, kStoreNativeFocusReport) == 0;
-  if (!ok) (void)unlink(tmp);
-  return ok;
-}
-#endif
 #endif
 
 #if defined(HBT_STORE_SEARCH_PROBE) && HBT_STORE_SEARCH_PROBE
@@ -4888,12 +4928,13 @@ bool write_store_search_report() {
 #endif
 
 void keep_alive(bool allow_store_helper = false) {
-  (void)allow_store_helper;
-#if !defined(HBT_STORE_PUBLIC_BUILD) || !HBT_STORE_PUBLIC_BUILD
-  uint64_t last_scan = monotonic_ms();
+  STORE_STARTUP_TRACE("20_worker_entry");
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+  unsigned trace_slow_ticks = 0;
 #endif
+  (void)allow_store_helper;
   uint64_t last_probe_write = 0;
-  uint32_t last_probe_count = 0, last_shape_count = 0;
+  uint32_t last_shape_count = 0;
 #if defined(HBT_STORE_SEARCH_PROBE) && HBT_STORE_SEARCH_PROBE
   bool search_report_written = false;
   unsigned search_report_revision = 0;
@@ -4945,10 +4986,8 @@ void keep_alive(bool allow_store_helper = false) {
   // Installer teardown joins its dispatcher. Bound only this adapter's
   // helper exchange so a stalled local read fails closed promptly.
   homebrew_tab::Ps5StoreResidentIo direct_install_io(10);
-  StoreNativeSceneReaderPs5 direct_install_scene_reader;
-  homebrew_tab::StoreExactSceneForeground direct_install_foreground(
-      direct_install_scene_reader, true);
-  homebrew_tab::StoreRecentSceneForeground direct_install_dispatch_foreground;
+  auto &direct_install_foreground = g_store_ui_scene_foreground;
+  auto &direct_install_dispatch_foreground = g_store_ui_scene_foreground;
   homebrew_tab::Ps5StoreImePlatform direct_install_ime;
   homebrew_tab::StoreInstallImeConsent direct_install_consent(
       direct_install_ime);
@@ -4992,12 +5031,15 @@ void keep_alive(bool allow_store_helper = false) {
   } direct_install_lifecycle(direct_install, direct_install_key_exhausted);
   auto ensure_helper_for_worker = [&](homebrew_tab::StoreResidentIo &io) {
     std::array<std::uint8_t, 32> candidate{};
+    STORE_WORKER_TRACE("helper.ensure_enter");
     const auto result =
         homebrew_tab::ensure_store_resident_helper_with_private_key(
             io, candidate);
+    STORE_WORKER_TRACE("helper.ensure_return");
     direct_install_lifecycle.after_helper_launch(result, candidate);
     return result != homebrew_tab::StoreResidentLaunchKeyResult::failed;
   };
+  STORE_STARTUP_TRACE("21_install_core_constructed");
   std::uint64_t last_direct_install_attempt_ms = 0;
   std::uint64_t last_direct_install_reconcile_ms = 0;
   std::uint64_t last_direct_install_report_ms = 0;
@@ -5013,6 +5055,9 @@ void keep_alive(bool allow_store_helper = false) {
       login_http, g_store_origin);
   homebrew_tab::Ps5StoreImePlatform login_ime;
   homebrew_tab::NativeStoreLoginPrompt login_prompt(login_ime);
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+  PublicStoreServerEditor server_editor;
+#endif
   homebrew_tab::Ps5StoreResidentIo login_io;
 #if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
   homebrew_tab::Ps5StoreLoginHelperRuntime login_runtime(
@@ -5026,6 +5071,7 @@ void keep_alive(bool allow_store_helper = false) {
       login_adopter, "/user/data/KfcStoreRuntime");
   homebrew_tab::StoreNativeLogin native_login(
       login_prompt, login_transport, login_vault);
+  STORE_STARTUP_TRACE("22_login_core_constructed");
 #if (defined(HBT_STORE_NATIVE_LOGIN_ACTION) && HBT_STORE_NATIVE_LOGIN_ACTION) || \
     (defined(HBT_STORE_WORKER_EVAL_UNSAFE) && HBT_STORE_WORKER_EVAL_UNSAFE)
   std::array<char, 37> active_login_detail{};
@@ -5153,7 +5199,7 @@ void keep_alive(bool allow_store_helper = false) {
 #endif
   };
 #endif
-  bool probe_written = false, probe_final = false;
+  bool probe_written = false;
   bool shape_final_written = false;
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE
   bool store_executor_write_attempted = false;
@@ -5171,29 +5217,87 @@ void keep_alive(bool allow_store_helper = false) {
 #if !defined(HBT_STORE_PUBLIC_BUILD) || !HBT_STORE_PUBLIC_BUILD
   bool session_path_probe_complete = false;
 #endif
-#if defined(HBT_STORE_NATIVE_FOCUS_PROBE) && HBT_STORE_NATIVE_FOCUS_PROBE
-  homebrew_tab::StoreNativeFocusWindows focus_windows{};
-  homebrew_tab::StoreNativeFocusRelationWindows focus_relation_windows{};
-  unsigned focus_completed = 0, focus_active = 0;
-  unsigned focus_settle = 0, focus_samples = 0, focus_rejected = 0;
-  bool focus_report_written = false;
-#if defined(HBT_STORE_NATIVE_SCENE_PROBE) && HBT_STORE_NATIVE_SCENE_PROBE
-  SceneWindows scene_windows{};
-  bool scene_report_written = false;
-#endif
-#endif
 #endif
 #if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
   uint64_t last_keep_alive_slow_ms = 0;
 #endif
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+  const uint64_t trace_worker_started_ms = monotonic_ms();
+  bool trace_first_tick = false;
+  bool trace_second_tick = false;
+#if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
+#if !defined(HBT_STORE_PUBLIC_BUILD) || !HBT_STORE_PUBLIC_BUILD
+  unsigned trace_scene_iterations = 0;
+  unsigned trace_scene_reads = 0;
+#else
+  bool trace_ui_first_sample = false;
+  bool trace_ui_first_store = false;
+#endif
+#endif
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+  bool trace_first_control_check = false;
+#endif
+  bool trace_ten_seconds = false;
+#if defined(HBT_STORE_FULL_VISUAL) && HBT_STORE_FULL_VISUAL
+  bool trace_helper_retry = false;
+#endif
+#endif
+  STORE_STARTUP_TRACE("23_worker_loop_enter");
   for (;;) {
 #if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
-    // Publish a native AppScene sample from the existing ShellUI worker. The
-    // dedicated install dispatcher reads only this <=500 ms snapshot; it must
-    // not invoke managed PUI APIs while the Store action callback is active.
+#if !defined(HBT_STORE_PUBLIC_BUILD) || !HBT_STORE_PUBLIC_BUILD
+    // Publish the native focused-app result from the existing ShellUI worker.
+    // The dedicated install dispatcher reads only this <=500 ms snapshot.
+#endif
     usleep(250000);
-    direct_install_dispatch_foreground.publish_from_reader(
-        direct_install_scene_reader);
+#if !defined(HBT_STORE_PUBLIC_BUILD) || !HBT_STORE_PUBLIC_BUILD
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+    const bool trace_scene_iteration = trace_scene_iterations < 16;
+    if (trace_scene_iteration)
+      (void)append_startup_trace("scene.iteration", ++trace_scene_iterations);
+#endif
+    // There is no Store install action before the Store script is installed.
+    // Do not invoke managed PUI scene getters while ShellUI is at Home.
+    if (g_store_install_eval.load(std::memory_order_acquire)) {
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+      const bool trace_scene_read = trace_scene_reads < 16;
+      if (trace_scene_read)
+        (void)append_startup_trace("scene.read_begin", ++trace_scene_reads);
+#endif
+      const auto focus_kind = direct_install_foreground.is_current_store()
+          ? homebrew_tab::StoreNativeSceneKind::store
+          : homebrew_tab::StoreNativeSceneKind::other;
+      direct_install_dispatch_foreground.publish_sample(
+          focus_kind, std::chrono::steady_clock::now());
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+      if (trace_scene_read)
+        (void)append_startup_trace("scene.read_end", trace_scene_reads);
+#endif
+    }
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+    else if (trace_scene_iteration)
+      (void)append_startup_trace("scene.skip_before_store", trace_scene_iterations);
+#endif
+#else
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+    // Sampling itself stays on PUI.Update. Only this native worker writes the
+    // bounded trace, so there is no file I/O in the UI callback.
+    const unsigned ui_samples = g_store_ui_sample_count.load(
+        std::memory_order_acquire);
+    if (ui_samples && !trace_ui_first_sample) {
+      trace_ui_first_sample = true;
+      (void)append_startup_trace("ui.first_sample", ui_samples);
+      (void)append_startup_trace("ui.scene_kind",
+          g_store_ui_last_kind.load(std::memory_order_acquire));
+    }
+    const unsigned ui_store_samples = g_store_ui_store_samples.load(
+        std::memory_order_acquire);
+    if (ui_store_samples && !trace_ui_first_store) {
+      trace_ui_first_store = true;
+      (void)append_startup_trace("ui.first_store", ui_store_samples);
+    }
+#endif
+#endif
     const uint64_t keep_alive_now = monotonic_ms();
     if (keep_alive_now && last_keep_alive_slow_ms &&
         keep_alive_now >= last_keep_alive_slow_ms &&
@@ -5203,61 +5307,75 @@ void keep_alive(bool allow_store_helper = false) {
 #else
     sleep(1);
 #endif
-#if defined(HBT_STORE_NATIVE_FOCUS_PROBE) && HBT_STORE_NATIVE_FOCUS_PROBE
-    bool focus_changed = !focus_report_written;
-    if (!focus_active && focus_completed < 5) {
-      const int request = consume_store_native_focus_phase_request(
-          focus_completed + 1);
-      if (request == 1) {
-        focus_active = focus_completed + 1;
-        focus_settle = 0;
-        focus_samples = 0;
-        focus_changed = true;
-      } else if (request == 2) {
-        if (focus_rejected < 65535) ++focus_rejected;
-        focus_changed = true;
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+    if (trace_slow_ticks <= 10) ++trace_slow_ticks;
+    STORE_WORKER_TRACE("loop.begin");
+    if (!trace_first_tick) {
+      trace_first_tick = true;
+      STORE_STARTUP_TRACE("24_first_worker_tick");
+    } else if (!trace_second_tick) {
+      trace_second_tick = true;
+      STORE_STARTUP_TRACE("24j_second_worker_tick");
+    }
+    const uint64_t trace_now_ms = monotonic_ms();
+    if (!trace_ten_seconds && trace_worker_started_ms && trace_now_ms &&
+        trace_now_ms >= trace_worker_started_ms &&
+        trace_now_ms - trace_worker_started_ms >= 10000) {
+      trace_ten_seconds = true;
+      STORE_STARTUP_TRACE("29_worker_ten_seconds");
+    }
+#endif
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+    STORE_WORKER_TRACE("control.begin");
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+    const bool trace_control_check = !trace_first_control_check;
+    trace_first_control_check = true;
+    if (trace_control_check) STORE_STARTUP_TRACE("24a_editor_tick_begin");
+#endif
+    server_editor.tick();
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+    if (trace_control_check) STORE_STARTUP_TRACE("24b_editor_tick_returned");
+    if (trace_control_check) STORE_STARTUP_TRACE("24c_request_check_begin");
+#endif
+    const bool setup_requested = server_setup_requested(getpid(), g_probe_generation);
+    STORE_WORKER_TRACE("control.done");
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+    if (trace_control_check) STORE_STARTUP_TRACE("24d_request_check_returned");
+#endif
+    if (setup_requested) {
+      const bool helper_install_active =
+          last_helper_status.result == homebrew_tab::StoreResidentResult::ready &&
+          (last_helper_status.state == "accepted" ||
+           last_helper_status.state == "uncertain" ||
+           last_helper_status.state == "busy");
+#if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
+      if (helper_install_active || direct_install.has_active_install_or_queue()) {
+#else
+      if (helper_install_active) {
+#endif
+        status("server_editor_deferred; install_or_queue_active");
+        if (g_store_notification_target)
+          onion_notify(0, "KFC Store: wait for installs and queue to finish, then send ELF again.");
+      } else
+      if (login_ime.diagnostic().active
+#if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
+          || direct_install_ime.diagnostic().active
+#endif
+          ) {
+        status("server_editor_deferred; another_keyboard_active");
+        if (g_store_notification_target)
+          onion_notify(0, "KFC Store: close the current keyboard, then send ELF again.");
+      } else {
+        server_editor.open();
       }
     }
-    if (focus_active) {
-      if (focus_settle < 2) {
-        ++focus_settle;
-      } else if (auto *window = focus_window(focus_windows, focus_active)) {
-        const auto native_sample = homebrew_tab::sample_store_native_focus_ps5();
-        homebrew_tab::count_store_native_focus(
-            *window, homebrew_tab::classify_store_native_focus(native_sample));
-#if defined(HBT_STORE_NATIVE_SCENE_PROBE) && HBT_STORE_NATIVE_SCENE_PROBE
-        scene_windows[focus_active - 1][focus_samples] =
-            sample_store_native_scene();
-#endif
-        if (auto *slot = homebrew_tab::store_native_focus_relation_slot(
-                focus_relation_windows, focus_active, focus_samples))
-          *slot = native_sample;
-        if (++focus_samples == 3) {
-          focus_completed = focus_active;
-          focus_active = 0;
-          focus_settle = 0;
-          focus_samples = 0;
-        }
-      }
-      focus_changed = true;
-    }
-    if (focus_changed && write_store_native_focus_report(
-            focus_windows, focus_relation_windows, focus_completed,
-            focus_active, focus_settle,
-            focus_samples, focus_rejected))
-      focus_report_written = true;
-#if defined(HBT_STORE_NATIVE_SCENE_PROBE) && HBT_STORE_NATIVE_SCENE_PROBE
-    if ((focus_changed || !scene_report_written) &&
-        write_store_native_scene_report(
-            scene_windows, focus_completed, focus_active, focus_settle,
-            focus_samples, focus_rejected))
-      scene_report_written = true;
-#endif
 #endif
 #if defined(HBT_STORE_FULL_VISUAL) && HBT_STORE_FULL_VISUAL
     const uint64_t account_now = monotonic_ms();
     if (!helper_start_attempted && helper_start_due_ms && account_now &&
         account_now >= helper_start_due_ms) {
+      STORE_WORKER_TRACE("helper.due");
+      STORE_STARTUP_TRACE("25_helper_launch_begin");
       // Start the embedded helper only after both mandatory detours and the
       // marker are live. The short delay lets the outer port-9021 load unwind.
       helper_start_attempted = true;
@@ -5266,15 +5384,23 @@ void keep_alive(bool allow_store_helper = false) {
       g_store_helper_launch_attempted.store(true, std::memory_order_release);
       (void)sceNetCtlInit();
       (void)sceNetInit();
+      STORE_WORKER_TRACE("helper.net_ready");
       homebrew_tab::Ps5StoreResidentIo helper_io;
+      STORE_WORKER_TRACE("helper.call_begin");
       g_store_helper_control_ready.store(
           ensure_helper_for_worker(helper_io),
           std::memory_order_release);
+      STORE_WORKER_TRACE("helper.call_return");
+      STORE_STARTUP_TRACE("26_helper_launch_returned");
+      STORE_WORKER_TRACE("helper.account_begin");
       publish_store_account(
           homebrew_tab::fetch_store_account_state(helper_io));
+      STORE_WORKER_TRACE("helper.account_return");
+      STORE_STARTUP_TRACE("27_account_state_published");
       last_account_refresh_ms = monotonic_ms();
       (void)write_store_visual_report(g_store_visual_load,
                                       g_store_visual_bytes);
+      STORE_STARTUP_TRACE("28_initial_helper_block_done");
     }
     if (helper_start_attempted && account_now &&
         !g_store_helper_control_ready.load(std::memory_order_acquire) &&
@@ -5282,6 +5408,9 @@ void keep_alive(bool allow_store_helper = false) {
         account_now - last_helper_retry_ms >=
             (homebrew_tab::store_resident_helper_launch_pending() ?
                  3000u : 15000u)) {
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+      if (!trace_helper_retry) STORE_STARTUP_TRACE("30_helper_retry_begin");
+#endif
       last_helper_retry_ms = account_now;
       periodic_reader.advance_generation();
       last_visual_refresh_ms = 0;
@@ -5291,6 +5420,12 @@ void keep_alive(bool allow_store_helper = false) {
       g_store_helper_control_ready.store(
           ensure_helper_for_worker(helper_io),
           std::memory_order_release);
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+      if (!trace_helper_retry) {
+        trace_helper_retry = true;
+        STORE_STARTUP_TRACE("31_helper_retry_returned");
+      }
+#endif
     }
 #if defined(HBT_STORE_LIVE_VISUAL_LOOPBACK) && HBT_STORE_LIVE_VISUAL_LOOPBACK
     if (helper_start_attempted && account_now &&
@@ -5350,10 +5485,16 @@ void keep_alive(bool allow_store_helper = false) {
       // This nonce is generated before the Store hook is committed. Reuse it
       // across listener restarts so a mounted Store observer can recover from
       // an early connection failure without a second RunScript or reboot.
-      if (status_nonce[32] == 0 &&
-          login_status_listener.start(status_nonce, 19182, true)) {
-          if (login_status_listener_starts < 0xffffffffu)
-            ++login_status_listener_starts;
+      bool status_listener_started = false;
+      if (status_nonce[32] == 0) {
+        STORE_WORKER_TRACE("status.start_begin");
+        status_listener_started =
+            login_status_listener.start(status_nonce, 19182, true);
+        STORE_WORKER_TRACE("status.start_end");
+      }
+      if (status_listener_started) {
+        if (login_status_listener_starts < 0xffffffffu)
+          ++login_status_listener_starts;
       }
       sodium_memzero(status_nonce, sizeof(status_nonce));
     }
@@ -5526,8 +5667,18 @@ void keep_alive(bool allow_store_helper = false) {
             std::string::npos;
       }
       last_install_status_signed_in = install_signed_in;
-      last_install_status_scene =
-          direct_install_foreground.is_current_store();
+      // Until the Store script has run, there is no install action to
+      // authorize. Keep the status unavailable before the UI-thread sampler
+      // sees the Store, without invoking managed PUI getters on this worker.
+      if (g_store_install_eval.load(std::memory_order_acquire)) {
+        STORE_WORKER_TRACE("status.scene_begin");
+        last_install_status_scene =
+            direct_install_foreground.is_current_store();
+        STORE_WORKER_TRACE("status.scene_end");
+      } else {
+        last_install_status_scene = false;
+        STORE_WORKER_TRACE("status.scene_skipped");
+      }
       login_status_listener.set_install_status_json(
           direct_install.status_only_json(install_signed_in,
               last_install_status_scene));
@@ -5537,8 +5688,10 @@ void keep_alive(bool allow_store_helper = false) {
           install_signed_in && last_install_status_scene &&
           direct_install.observer_arm_delivery_ready(arm_epoch));
 #endif
+      STORE_WORKER_TRACE("status.poll_begin");
       login_status_listener_last_result =
           login_status_listener.poll_once(monotonic_ms());
+      STORE_WORKER_TRACE("status.poll_end");
       if (login_status_listener_last_result !=
               homebrew_tab::StoreLiveVisualLoopbackResult::waiting &&
           login_status_listener_last_result !=
@@ -6099,7 +6252,7 @@ void keep_alive(bool allow_store_helper = false) {
     // The exact Store observer reports readiness from the UI thread only
     // after module #1457 is decorated. Focus can still be transitioning when
     // that marker arrives, so keep the verified epoch briefly and complete
-    // the native scene check on this worker. A stale or replaced helper epoch
+    // the fresh scene snapshot check on this worker. A stale helper epoch
     // cannot make the current status ready.
     const auto observer_ready_epoch =
         g_store_install_observer_ready_epoch.exchange(
@@ -6119,6 +6272,7 @@ void keep_alive(bool allow_store_helper = false) {
       pending_install_observer_ready_since_ms = 0;
     }
     if (pending_install_observer_ready_epoch &&
+        g_store_install_eval.load(std::memory_order_acquire) &&
         direct_install_foreground.is_current_store()) {
       direct_install.note_observer_ready(true);
       // Keep the pre-BGS "armed" display hint for the next Store executor.
@@ -6130,8 +6284,8 @@ void keep_alive(bool allow_store_helper = false) {
       pending_install_observer_ready_since_ms = 0;
     }
     // Activation runs only after a fresh helper launch and native sign-in.
-    // Its authenticated KFCQR and KFS2 checks still require the current
-    // focused scene to be the original Store. A first Store open may finish
+    // Its authenticated KFCQR and KFS2 checks still require a recent exact
+    // Store scene sample. A first Store open may finish
     // before this worker runs; the prepared observer catches the next open.
     if (helper_start_attempted &&
         g_store_helper_control_ready.load(std::memory_order_acquire) &&
@@ -6140,6 +6294,7 @@ void keep_alive(bool allow_store_helper = false) {
         account_now >= last_direct_install_attempt_ms &&
         (!last_direct_install_attempt_ms ||
          account_now - last_direct_install_attempt_ms >= 3000) &&
+        g_store_install_eval.load(std::memory_order_acquire) &&
         direct_install_foreground.is_current_store()) {
       last_direct_install_attempt_ms = account_now;
       const auto account = homebrew_tab::fetch_store_account_state(
@@ -6251,6 +6406,11 @@ void keep_alive(bool allow_store_helper = false) {
 #endif
 #endif
 #endif
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD && \
+    defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+    if (trace_control_check) STORE_STARTUP_TRACE("24g_visual_block_returned");
+#endif
+    STORE_WORKER_TRACE("visual.done");
 #if defined(HBT_STORE_SEARCH_PROBE) && HBT_STORE_SEARCH_PROBE
     const unsigned search_revision =
         g_store_search_probe_revision.load(std::memory_order_acquire);
@@ -6385,6 +6545,11 @@ void keep_alive(bool allow_store_helper = false) {
 #endif
     }
 #endif
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD && \
+    defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+    if (trace_control_check) STORE_STARTUP_TRACE("24h_session_block_returned");
+#endif
+    STORE_WORKER_TRACE("session.done");
     const uint64_t shape_install =
         g_shape_install_ms.load(std::memory_order_acquire);
     const uint64_t shape_library =
@@ -6398,60 +6563,35 @@ void keep_alive(bool allow_store_helper = false) {
          now - shape_library >= 20000);
     if (shape_final)
       g_shape_bridge_armed.store(false, std::memory_order_release);
-    const uint32_t count = g_query_probe.count();
-    const uint32_t shape_count = g_shape_probe.count();
-    const bool final = g_query_probe.finished(now);
-    const bool due = now &&
-        (!probe_written ||
-         ((count != last_probe_count || shape_count != last_shape_count) &&
-          now - last_probe_write >= 5000) ||
-         (final && !probe_final) || (shape_final && !shape_final_written));
-    const std::string report = due
-        ? (shape_probe_opted_in()
-               ? g_shape_probe.report(shape_final,
-                                      g_console_original != nullptr)
-               : std::string()) +
-              g_query_probe.report(now, getpid(), g_probe_generation,
-                                   g_probe_space_type, g_probe_switcher_type,
-                                   g_mono.string_length != nullptr)
-        : std::string();
-    if (due && write_probe_report(report)) {
-      probe_written = true;
-      probe_final = final;
-      shape_final_written = shape_final;
-      last_probe_write = now;
-      last_probe_count = count;
-      last_shape_count = shape_count;
-      if (final) g_query_probe.stop();
+    if (shape_probe_opted_in()) {
+      const uint32_t shape_count = g_shape_probe.count();
+      const bool due = now &&
+          (!probe_written ||
+           (shape_count != last_shape_count &&
+            now - last_probe_write >= 5000) ||
+           (shape_final && !shape_final_written));
+      if (due && write_shape_probe_report(g_shape_probe.report(
+              shape_final, g_console_original != nullptr))) {
+        probe_written = true;
+        shape_final_written = shape_final;
+        last_probe_write = now;
+        last_shape_count = shape_count;
+      }
     }
-    // The distributable Store profile never scans or changes Homebrew rows.
-#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
-    continue;
-#else
-    if (!now || (last_scan && now - last_scan < 60000)) continue;
-    last_scan = now;
-    const auto scan = homebrew_tab::catalog::effective_ids();
-    if (!scan.ok) {
-      status("catalog_rescan_failed; keeping_prior_view");
-      continue;
-    }
-    std::lock_guard<std::mutex> lock(g_catalog_mutex);
-    if (scan.ids != g_ids) {
-      g_ids = scan.ids;
-      g_config_js = g_store_only_hook.load(std::memory_order_acquire) ||
-                            g_ids.empty() ?
-          std::string() : config_script(g_ids);
-      if (!g_store_only_hook.load(std::memory_order_acquire))
-        status("catalog_changed; reload_Home_NPXS40002_on_UI_thread");
-    }
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+    if (trace_control_check) STORE_STARTUP_TRACE("24i_worker_loop_end");
 #endif
+    STORE_WORKER_TRACE("loop.end");
+    continue;
   }
 }
 
 } // namespace
 
 int main() {
+  STORE_STARTUP_TRACE("00_entry");
   onion_log_configure("HomebrewTabShell", nullptr);
+  STORE_STARTUP_TRACE("01_logging_ready");
 #if defined(HBT_STORE_INSTALL_EXPERIMENT) && HBT_STORE_INSTALL_EXPERIMENT
   // Fail closed until an active RunScript HBC byte source is proven. This
   // consumes any patched key before hooks or Store JS can run. No network I/O
@@ -6467,30 +6607,65 @@ int main() {
   const pid_t pid = getpid();
   const uint64_t generation = onion_proc_generation(pid);
   g_probe_generation = generation;
+  STORE_STARTUP_TRACE("02_generation_read");
   if (disabled()) { status("disabled"); return 0; }
   if (!generation) { status("process_generation_unavailable"); return 1; }
   if (marker_matches(pid, generation)) { status("already_armed"); return 0; }
+  STORE_STARTUP_TRACE("03_preflight_passed");
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+  configure_store_notifications(pid);
+  STORE_STARTUP_TRACE("04_notifications_checked");
+#endif
 #if defined(HBT_STORE_NATIVE_LOGIN) && HBT_STORE_NATIVE_LOGIN
 #if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
-  g_store_origin = homebrew_tab::read_public_store_origin();
-  if (g_store_origin.empty() || !homebrew_tab::ensure_native_store_origin(
-          "/user/data/KfcStoreRuntime", g_store_origin)) {
-    status("store_origin_unconfigured");
+  if (!activate_staged_public_store_change()) {
+    status("server_change_activation_failed; check_data_kfcstore");
+    if (g_store_notification_target)
+      onion_notify(0, "KFC Store: cannot apply new server. Check /data/kfcstore.");
     return 1;
   }
+  STORE_STARTUP_TRACE("05_staged_change_checked");
+  g_store_origin = homebrew_tab::read_public_store_origin();
+  STORE_STARTUP_TRACE("06_origin_read");
+  if (g_store_origin.empty()) {
+    STORE_STARTUP_TRACE("07_first_run_required");
+    if (!write_server_setup_marker(pid, generation)) {
+      status("server_setup_marker_failed");
+      return 1;
+    }
+    STORE_STARTUP_TRACE("08_setup_marker_written");
+    status("server_setup_waiting_for_address");
+    for (;;) {
+      STORE_STARTUP_TRACE("09_keyboard_starting");
+      if (prompt_public_store_server() == ServerSetupResult::connected)
+        break;
+      while (!server_setup_requested(pid, generation)) sleep(1);
+    }
+    STORE_STARTUP_TRACE("10_keyboard_connected");
+    (void)server_setup_requested(pid, generation);
+    (void)unlink(kServerSetupMarker);
+  }
+  if (!homebrew_tab::ensure_native_store_origin(
+          kPrivateStoreRuntime, g_store_origin)) {
+    const bool already_staged =
+        !homebrew_tab::read_next_public_store_origin().empty();
+    if (!already_staged && !stage_public_store_change(g_store_origin)) {
+      status("server_origin_mismatch; cannot_stage; check_data_kfcstore");
+      if (g_store_notification_target)
+        onion_notify(0, "KFC Store: origin mismatch. Could not stage repair; check /data/kfcstore via FTP.");
+    } else {
+      status("server_origin_mismatch; reboot_then_load_ELF");
+      if (g_store_notification_target)
+        onion_notify(0, "KFC Store: server repair staged. Reboot and load ELF.");
+    }
+    return 1;
+  }
+  STORE_STARTUP_TRACE("11_private_origin_bound");
 #else
   g_store_origin = "http://127.0.0.1:4178";
 #endif
 #endif
-#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
-  g_ids.clear();
-  g_config_js.clear();
-#else
-  const auto scan = homebrew_tab::catalog::effective_ids();
-  if (!scan.ok) { status("catalog_scan_failed; stock rows unchanged"); return 1; }
-  g_ids = scan.ids;
-  g_config_js = g_ids.empty() ? std::string() : config_script(g_ids);
-#endif
+  STORE_STARTUP_TRACE("12_catalog_state_ready");
 #if defined(HBT_STORE_NATIVE_LOGIN) && HBT_STORE_NATIVE_LOGIN
   const bool login_entropy_ready = sodium_init() >= 0;
   if (login_entropy_ready) {
@@ -6515,6 +6690,7 @@ int main() {
       homebrew_tab::ensure_native_store_origin(
           "/user/data/KfcStoreRuntime", g_store_origin),
       std::memory_order_release);
+  STORE_STARTUP_TRACE("13_login_state_ready");
 #endif
 #if defined(HBT_STORE_VISUAL_PROBE) && HBT_STORE_VISUAL_PROBE
 #if defined(HBT_STORE_RESIDENT_VISUAL) && HBT_STORE_RESIDENT_VISUAL
@@ -6550,103 +6726,55 @@ int main() {
   (void)write_store_visual_report(visual, g_store_visual_bytes);
 #endif
   if (!resolve_mono(pid)) { status("mono_runtime_unavailable"); return 1; }
+  STORE_STARTUP_TRACE("14_mono_resolved");
   const int kernel = get_module_handle(pid, "libkernel_sys.sprx");
   if (kernel > 0) (void)resolve(kernel, "sceKernelMprotect", sceKernelMprotect);
 #if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
-  onion_notify_send_fn notification_target = nullptr;
-  if (kernel > 0 &&
-      resolve(kernel, "sceKernelSendNotificationRequest",
-              notification_target)) {
-    g_store_notification_target = notification_target;
-    onion_notify_set_send(store_notification_send);
-  } else {
-    LOG_WARN("Store notifications unavailable: sender symbol missing");
-  }
+  if (!g_store_notification_target) configure_store_notifications(pid);
 #endif
-  uint64_t run = 0, query = 0;
-  if (!resolve_methods(run, query)) { status("required_mono_shape_missing"); return 1; }
-  uint8_t run_code[16] = {}, query_code[16] = {};
-  TargetCheck run_check{}, query_check{};
-  unsigned run_attempts = 1, query_attempts = 1;
+  uint64_t run = 0;
+  if (!resolve_methods(run)) { status("required_mono_shape_missing"); return 1; }
+  STORE_STARTUP_TRACE("15_methods_resolved");
+  uint8_t run_code[16] = {};
+  TargetCheck run_check{};
+  unsigned run_attempts = 1;
 #if defined(HBT_STORE_TARGET_RETRY) && HBT_STORE_TARGET_RETRY
   const bool run_safe = safe_target_bounded(pid, run, run_code,
                                             run_check, run_attempts);
-  const bool query_safe = safe_target_bounded(pid, query, query_code,
-                                              query_check, query_attempts);
 #else
   const bool run_safe = safe_target(pid, run, run_code, &run_check);
-  const bool query_safe = safe_target(pid, query, query_code, &query_check);
 #endif
-#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
-  (void)query_safe;
-  const auto target_mode = run_safe
-      ? homebrew_tab::StoreTargetMode::store_only
-      : homebrew_tab::StoreTargetMode::reject;
-#elif defined(HBT_STORE_FULL_VISUAL) && HBT_STORE_FULL_VISUAL
-  const auto target_mode = homebrew_tab::store_target_mode(
-      run_safe, query_safe,
-      query_check.reason == TargetReject::protection_unavailable);
-#else
-  const auto target_mode = run_safe && query_safe
-      ? homebrew_tab::StoreTargetMode::both
-      : homebrew_tab::StoreTargetMode::reject;
-#endif
-  const bool store_only = target_mode == homebrew_tab::StoreTargetMode::store_only;
-  if (target_mode == homebrew_tab::StoreTargetMode::reject) {
-    char run_hex[33]{}, query_hex[33]{};
+  if (!run_safe) {
+    char run_hex[33]{};
     target_bytes_hex(run_code, run_check.copied, run_hex);
-    target_bytes_hex(query_code, query_check.copied, query_hex);
     char report[512];
     const int length = std::snprintf(report, sizeof(report),
-        "foreign_hook_or_unknown_prologue; stock rows unchanged\n"
+        "store_hook_target_unavailable\n"
         "RunScript reason=%s prot=%d,%d copy=%d first16=%s\n"
-        "BuildWhereClause reason=%s prot=%d,%d copy=%d first16=%s\n"
-        "Hook target attempts=run:%u query:%u",
+        "Hook target attempts=run:%u",
         target_reject_name(run_check.reason), run_check.first_protection,
         run_check.last_protection, run_check.copy_result, run_hex,
-        target_reject_name(query_check.reason), query_check.first_protection,
-        query_check.last_protection, query_check.copy_result, query_hex,
-        run_attempts, query_attempts);
+        run_attempts);
     status(length > 0 && length < static_cast<int>(sizeof(report)) ? report :
-           "foreign_hook_or_unknown_prologue; diagnostic_overflow");
+           "store_hook_target_unavailable; diagnostic_overflow");
     return 1;
   }
-  if (store_only) {
-    // The Home query remains stock. Never inject the Home row script without
-    // its matching query detour, including after a later catalog rescan.
-    g_store_only_hook.store(true, std::memory_order_release);
-    std::lock_guard<std::mutex> lock(g_catalog_mutex);
-    g_config_js.clear();
-  }
-  if ((!store_only &&
-       !PrepareDetour(query, reinterpret_cast<void *>(&build_where_hook),
-                      &g_query_hook, false)) ||
-      !PrepareDetour(run, reinterpret_cast<void *>(&run_script_hook),
+  if (!PrepareDetour(run, reinterpret_cast<void *>(&run_script_hook),
                      &g_script_hook, false)) {
-    status("detour_prepare_failed; stock rows unchanged");
+    status("store_script_detour_prepare_failed");
     return 1;
   }
-  if ((!store_only &&
-       std::memcmp(g_query_hook.patch.expected, query_code,
-                   sizeof(query_code))) ||
-      std::memcmp(g_script_hook.patch.expected, run_code, sizeof(run_code))) {
-    status("target_changed_during_prepare; stock rows unchanged");
+  if (std::memcmp(g_script_hook.patch.expected, run_code,
+                  sizeof(run_code))) {
+    status("store_script_target_changed_during_prepare");
     return 1;
   }
-  if (!store_only)
-    g_query_original = reinterpret_cast<BuildWhere>(g_query_hook.trampoline);
   g_script_original = reinterpret_cast<RunScript>(g_script_hook.trampoline);
-  if (!store_only && !CommitDetour(&g_query_hook, false)) {
-    status("query_detour_commit_failed; stock rows unchanged");
-    return 1;
-  }
   if (!CommitDetour(&g_script_hook, false)) {
-    status("script_detour_commit_failed; stock rows unchanged");
-    // A committed query detour is process-lifetime. Store-only mode has no
-    // committed detour here, so it can return without a resident worker.
-    if (!store_only) keep_alive();
+    status("store_script_detour_commit_failed");
     return 1;
   }
+  STORE_STARTUP_TRACE("16_script_hook_committed");
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE
   g_run_script_armed.store(true, std::memory_order_release);
 #endif
@@ -6658,25 +6786,26 @@ int main() {
   if (shape_clock && install_optional_console_bridge(pid) &&
       shape_probe_opted_in())
     g_shape_install_ms.store(shape_clock, std::memory_order_release);
-  const char *reload_status = nullptr;
-  if (!store_only && !g_ids.empty())
-    reload_status = auto_reload_opted_in()
-        ? install_optional_home_reload(pid)
-        : "auto_reload_off_by_default; manual_reload_required";
-  const bool marker_published = publish_marker(pid, generation);
-  if (!marker_published)
-    status(store_only ? "store_only_hook_armed; marker_write_failed" :
-                        "hooks_armed; marker_write_failed");
-  else if (store_only)
-    status("store_only_hook_armed; Home rows unchanged; query target unavailable");
-  else if (g_ids.empty())
-    status("hooks_armed; no_homebrew_detected; rescan_in_60s");
+  STORE_STARTUP_TRACE("17_optional_bridge_checked");
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD && \
+    defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE && \
+    defined(HBT_STORE_NATIVE_SCENE_PROBE) && HBT_STORE_NATIVE_SCENE_PROBE
+  if (install_public_store_scene_sampler(pid))
+    STORE_STARTUP_TRACE("17a_ui_scene_sampler_armed");
   else {
-    const std::string message = std::string("hooks_armed; ") +
-        (reload_status ? reload_status :
-         "auto_reload_unavailable; manual_reload_required");
-    status(message.c_str());
+    STORE_STARTUP_TRACE("17a_ui_scene_sampler_unavailable");
+#if defined(HBT_STORE_STARTUP_TRACE) && HBT_STORE_STARTUP_TRACE
+    probe_public_focus_scene_target(pid);
+#endif
   }
+#endif
+  const bool marker_published = publish_marker(pid, generation);
+  STORE_STARTUP_TRACE("18_hook_marker_published");
+  if (!marker_published)
+    status("store_script_hook_armed; marker_write_failed");
+  else
+    status("store_script_hook_armed");
+  STORE_STARTUP_TRACE("19_before_worker");
   keep_alive(marker_published);
   return 0;
 }

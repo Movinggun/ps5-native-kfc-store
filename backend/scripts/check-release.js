@@ -11,14 +11,14 @@ if (argument && argument !== "--release-dir" && argument !== "--root") {
 }
 const root = path.resolve(process.argv[3] || path.resolve(__dirname, ".."));
 const blockedNames = new Set(["config.json", "catalog.json", "state.json",
-  "ticket-key.bin", ".env"]);
+  "ticket-key.bin", "admin-password.json", ".env"]);
 const blockedDirectories = new Set(["data", "media", "node_modules",
-  "metadata", "test", "tests", "__tests__"]);
+  "metadata", "test", "tests", "__tests__", ".runtime"]);
 const workingOnly = new Set([".git", "data", "media", "node_modules",
-  "metadata", "test", "tests", "__tests__"]);
+  "metadata", "test", "tests", "__tests__", ".runtime"]);
 const blockedExtensions = new Set([".pkg", ".elf", ".self", ".sprx", ".pfs"]);
 const textExtensions = new Set([".js", ".json", ".md", ".txt", ".html", ".css", ".ts", ".tsx",
-  ".mjs", ".example", ".gitignore"]);
+  ".mjs", ".ps1", ".example", ".gitignore"]);
 const allowedExtensions = new Set([...textExtensions, ".png", ".jpg", ".jpeg"]);
 const privatePatterns = [
   { name: "private LAN address", pattern: /\b(?:10\.\d{1,3}|192\.168)\.\d{1,3}\.\d{1,3}\b/ },
@@ -43,6 +43,7 @@ function inspect(directory, top = false) {
     if (blockedNames.has(entry.name) || blockedExtensions.has(path.extname(entry.name).toLowerCase()))
       problems.push(`runtime or media file: ${relative}`);
     if (entry.name !== "LICENSE" && entry.name !== ".gitignore" &&
+        relative !== "start-store.cmd" &&
         !allowedExtensions.has(path.extname(entry.name).toLowerCase()))
       problems.push(`unexpected file extension: ${relative}`);
     if (strict && /(?:^|\/)[^/]+\.(?:test|spec)\.[cm]?js$/i.test(relative))
@@ -51,6 +52,7 @@ function inspect(directory, top = false) {
         !relative.startsWith("docs/screenshots/"))
       problems.push(`artwork outside documentation: ${relative}`);
     if (textExtensions.has(path.extname(entry.name).toLowerCase()) ||
+        relative === "start-store.cmd" ||
         entry.name === ".gitignore") {
       const contents = fs.readFileSync(full, "utf8");
       for (const item of privatePatterns)

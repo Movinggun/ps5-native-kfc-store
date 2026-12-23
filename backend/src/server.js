@@ -15,6 +15,7 @@ const { createCampaignArt } = require("./campaign-art");
 const { createAutoCampaignArt } = require("./auto-campaign-art");
 const { applyScanOverrides } = require("./catalog-overrides");
 const { createAuth } = require("./auth");
+const { inspectDirectory, checkOrigin } = require("./setup");
 const { createInstalls } = require("./installs");
 const { syntheticProductId } = require("./store-ems-projection");
 const { storeProjection, guestStoreProjection, nativeV1Snapshot } = require("./store-projection");
@@ -388,6 +389,15 @@ function createApp(config) {
       return send(res, 200, { ok: true, games: catalog.read().games.length,
         packages: catalog.read().packages.size,
         ...(scanner ? { scan: scanner.status() } : {}) });
+    if (route === "/api/admin/login" && method === "POST") {
+      if (url.search) error("Admin login takes no query");
+      if (!String(req.headers["content-type"] || "").startsWith("application/json"))
+        error("Admin login requires JSON");
+      const input = await body(req);
+      if (Object.keys(input).some(key => key !== "password") ||
+          typeof input.password !== "string") error("Enter an admin password");
+      return send(res, 200, auth.adminLogin(input.password, req.socket.remoteAddress));
+    }
     if (route === "/api/store/console/start" && method === "POST") {
       if (url.search) error("Console start takes no query");
       requireEmpty(await body(req));
@@ -522,6 +532,16 @@ function createApp(config) {
 
   async function adminRoutes(req, res, route, method) {
     requireAdmin(req);
+    if (route === "/api/admin/setup/status" && method === "GET") {
+      const directories = await Promise.all([...config.packageDirectories].map(
+        async ([id, dir]) => ({ id, ...(await inspectDirectory(dir)) })));
+      const origin = await checkOrigin(config.origin);
+      return send(res, 200, { publicOrigin: config.origin,
+        directories, origin,
+        scan: scanner?.status() || null,
+        games: catalog.read().games.length,
+        packages: catalog.read().packages.size });
+    }
     if (route === "/api/admin/scan" && method === "GET") {
       if (!scanner) error("Automatic package scanning is disabled", 409);
       return send(res, 200, { ...scanner.status(),
@@ -799,11 +819,18 @@ function createApp(config) {
   return { server, state, catalog, auth, installs, scanner, initialScan, refreshCatalog };
 }
 
-if (require.main === module) {
-  const config = loadConfig();
+function startConfigured(config = loadConfig()) {
   const { server, initialScan } = createApp(config);
-  initialScan.then(() => server.listen(config.port, config.host, () =>
-    console.log(`Native Store server listening on ${config.host}:${config.port}`)));
+  server.listen(config.port, config.host, () => {
+    console.log(`Native Store server listening on ${config.host}:${config.port}`);
+    console.log(`Admin page: ${config.origin}/admin`);
+    console.log(`Console server URL: ${config.origin}`);
+    console.log("Package scan is running in the background. The admin Overview shows its status.");
+  });
+  initialScan.catch(cause => console.error("Initial package scan failed:", cause));
+  return server;
 }
 
-module.exports = { createApp };
+module.exports = { createApp, startConfigured };
+
+if (require.main === module) require("../start").main();

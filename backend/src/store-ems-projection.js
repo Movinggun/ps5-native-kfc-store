@@ -383,4 +383,4 @@ function projectCatalog(rawGames, {
 }
 
 module.exports = { sanitizeKfcGame, projectCatalog,
-  syntheticProductId };
+  packageEntriesFor, syntheticProductId };

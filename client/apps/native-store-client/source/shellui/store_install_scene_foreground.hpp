@@ -39,9 +39,9 @@ private:
   const bool console_validated_;
 };
 
-// The Store worker publishes fresh native scene reads. The install dispatcher
-// only reads this bounded snapshot; it never invokes managed PUI methods from
-// its own pthread while the Store action callback is on the stack.
+// A trusted scene sampler publishes fresh reads. The worker and install
+// dispatcher only read this bounded snapshot; they never invoke managed PUI
+// methods from their own pthreads while Store actions are in flight.
 class StoreRecentSceneForeground final : public StoreInstallForeground {
 public:
   static constexpr auto max_age = std::chrono::milliseconds(500);

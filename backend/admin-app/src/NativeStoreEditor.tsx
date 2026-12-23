@@ -71,6 +71,12 @@ function artworkFor(section: NativeStorePreviewTab['sections'][number],
   return product.campaignUrl || product.heroUrl || product.coverUrl;
 }
 
+function publishedSnapshotKey(value: NativeStoreLayoutResponse): string {
+  // A scan can change the catalog without publishing a new layout revision.
+  return JSON.stringify([value.revision, value.updatedAt, value.activeSource,
+    value.activeLayoutSource, value.activeLayout || value.layout, value.products]);
+}
+
 function StoreCanvas({ tabs, tab, preview, selectedSectionKey, onTab, onSection }:
   { tabs: NativeStoreTab[]; tab: NativeStoreTab | undefined;
     preview: NativeStorePreviewTab | null; selectedSectionKey: string;
@@ -109,40 +115,70 @@ function StoreCanvas({ tabs, tab, preview, selectedSectionKey, onTab, onSection 
           const slides = section.slides || [];
           const sectionHeight = Math.max(300,
             ...(section.mediaSlots || []).map(slot => slot.offsetY + slot.height));
+          if (section.key === 'BROWSE/BROWSEBYMOODGENRE' && section.cardRows?.length) {
+            // The first stock row is the landing row. Later nested rows are
+            // alternate carousel states at overlapping coordinates.
+            const cards = section.cardRows[0];
+            return <section key={section.key}
+              className={`native-store-screen-section native-store-screen-discover ${selected ? 'selected' : ''}`}
+              aria-label={`${section.title} shelf`}>
+              <span className="native-store-screen-section-title">{section.title}</span>
+              <span className="native-store-screen-discover-list">
+                {cards.map((card, index) => <button type="button"
+                  className={`native-store-screen-discover-card ${focusedBySection[section.key] === index ? 'current' : ''}`}
+                  key={card.productId || card.url} aria-label={`Preview ${card.label}`}
+                  onClick={() => setFocusedBySection(current => ({ ...current, [section.key]: index }))}>
+                  <img src={card.url} loading="lazy" alt="" />
+                  <span>{card.label}</span>
+                </button>)}
+              </span>
+              <button type="button" className="native-store-screen-edit-cue"
+                onClick={() => onSection(section.key)}>Edit shelf</button>
+            </section>;
+          }
           if (section.type === 'carousel' && slides.length) {
             const slideIndex = (slideBySection[section.key] || 0) % slides.length;
             const slide = slides[slideIndex];
+            const canvasWidth = section.canvasWidth || 1920;
+            const canvasHeight = section.canvasHeight || 1080;
+            // The console reserves a short band between the Store navigation
+            // and the carousel content. Keep the backdrop at the top while
+            // moving its foreground slots by that same scaled inset.
+            const foregroundInset = sectionIndex === 0 ? canvasWidth * 104 / 1920 : 0;
+            const bottomInset = sectionIndex === 0 ? canvasWidth * 56 / 1920 : 0;
+            const previewHeight = canvasHeight + foregroundInset + bottomInset;
+            const position = (slot: { offsetX: number; offsetY: number;
+              width: number; height: number }, backdrop = false) => ({
+              left: `${slot.offsetX / canvasWidth * 100}%`,
+              top: `${(slot.offsetY + (backdrop ? 0 : foregroundInset)) / previewHeight * 100}%`,
+              width: `${slot.width / canvasWidth * 100}%`,
+              height: `${slot.height / previewHeight * 100}%`,
+            });
             return <section key={section.key}
               className={`native-store-screen-carousel ${selected ? 'selected' : ''}`}
+              style={{ aspectRatio: `${canvasWidth} / ${previewHeight}` }}
               aria-label={`${section.title} carousel`}>
-              {(slide.backgroundUrl || background) && <img className="native-store-screen-carousel-backdrop"
-                src={slide.backgroundUrl || background} alt="" />}
-              <div className="native-store-screen-carousel-content">
-                {slide.featureUrl && <img className="native-store-screen-carousel-feature"
-                  src={slide.featureUrl} alt="" />}
-                <strong>{slide.headline || slide.product.name}</strong>
-                {slide.summary && <span>{slide.summary}</span>}
-              </div>
-              <div className="native-store-screen-carousel-gallery">
-                <div className="native-store-screen-carousel-gallery-heading">
-                  <span className="native-store-screen-section-title">{section.title}</span>
-                  <small>Select a thumbnail to preview a Store slide</small>
-                </div>
-                <div className="native-store-screen-carousel-thumbnails" role="group"
-                  aria-label="Choose featured game">
-                  {slides.map((_, offset) => {
-                    const index = (slideIndex + offset) % slides.length;
-                    const item = slides[index];
-                    return <button type="button" key={`${item.product.id}:${index}`}
-                    className={index === slideIndex ? 'current' : ''}
-                    aria-pressed={index === slideIndex}
-                    aria-label={`Show ${item.product.name}, slide ${index + 1} of ${slides.length}`}
-                    onClick={() => setSlideBySection(current => ({ ...current, [section.key]: index }))}>
-                    <img src={item.thumbnailUrl || item.product.tileUrl || item.product.coverUrl} alt="" />
-                    <span>{item.product.name}</span>
-                  </button>; })}
-                </div>
-              </div>
+              <span className="native-store-screen-slide-state">
+                Browser preview · slide {slideIndex + 1} of {slides.length}
+              </span>
+              {(section.mediaSlots || []).filter(slot => slot.url &&
+                (slot.focusable || !slot.group || slot.group === slide.id)).map((slot, index) => {
+                const target = slides.findIndex(item => item.id === slot.group);
+                return slot.focusable ? <button type="button" key={index}
+                  className={`native-store-screen-carousel-slot thumbnail ${target === slideIndex ? 'current' : ''}`}
+                  style={position(slot)} aria-pressed={target === slideIndex}
+                  aria-label={`Show ${slides[target]?.product.name || 'game'} slide`}
+                  onClick={() => { if (target >= 0) setSlideBySection(current =>
+                    ({ ...current, [section.key]: target })); }}>
+                  <img src={slot.url} alt="" />
+                </button> : <img key={index}
+                  className={`native-store-screen-carousel-slot ${slot.width >= canvasWidth ? 'backdrop' : 'feature'}`}
+                  style={position(slot, slot.width >= canvasWidth)} src={slot.url} alt="" />;
+              })}
+              {(section.textSlots || []).filter(slot =>
+                !slot.group || slot.group === slide.id).map((slot, index) =>
+                <span key={index} className={`native-store-screen-carousel-text ${slot.group ? 'headline' : 'heading'}`}
+                  style={position(slot)}>{slot.text}</span>)}
               <button type="button" className="native-store-screen-edit-cue"
                 onClick={() => onSection(section.key)}>Edit carousel</button>
             </section>;
@@ -209,6 +245,9 @@ export default function NativeStoreEditor() {
   const [previewing, setPreviewing] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const [previewRequest, setPreviewRequest] = useState(0);
+  const [remoteChanged, setRemoteChanged] = useState(false);
+  const [syncUnavailable, setSyncUnavailable] = useState(false);
+  const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -221,6 +260,11 @@ export default function NativeStoreEditor() {
   const [dropTarget, setDropTarget] = useState('');
   const previewRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const catalogRevisionRef = useRef<number | null>(null);
+  const liveRef = useRef({ source, layout, busy, loading, draftView,
+    activeTabId, activeSectionKey });
+  liveRef.current = { source, layout, busy, loading, draftView,
+    activeTabId, activeSectionKey };
 
   function selectSection(key: string) {
     setActiveSectionKey(key);
@@ -229,22 +273,87 @@ export default function NativeStoreEditor() {
 
   function applyPublished(next: NativeStoreLayoutResponse) {
     const shownLayout = next.activeLayout || next.layout;
+    const { activeTabId: selectedTabId, activeSectionKey: selectedSectionKey } = liveRef.current;
     setSource(next); setLayout(shownLayout);
     setPreview(null); setPreviewSignature('');
-    const tab = shownLayout.tabs.find(item => item.visible && item.id === activeTabId) ||
+    setRemoteChanged(false); setSyncUnavailable(false); setLastCheckedAt(Date.now());
+    const tab = shownLayout.tabs.find(item => item.visible && item.id === selectedTabId) ||
       shownLayout.tabs.find(item => item.visible) || shownLayout.tabs[0];
     setActiveTabId(tab.id);
-    if (!shownLayout.sections.some(section => section.key === activeSectionKey &&
+    if (!shownLayout.sections.some(section => section.key === selectedSectionKey &&
       section.visible && section.key.startsWith(`${tab.id}/`))) setActiveSectionKey('');
   }
   async function load() {
     setLoading(true); setError(''); setNotice('');
     try {
-      applyPublished(await api.nativeStoreLayout());
+      const [next, scan] = await Promise.all([
+        api.nativeStoreLayout(), api.scanStatus().catch(() => null),
+      ]);
+      if (scan) catalogRevisionRef.current = scan.catalogRevision;
+      applyPublished(next);
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Could not load Store layout.'); }
     finally { setLoading(false); }
   }
   useEffect(() => { void load(); }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    let checking = false;
+    async function refreshPublishedSnapshot() {
+      const before = liveRef.current;
+      if (document.visibilityState !== 'visible' || checking || !before.source ||
+          !before.layout || before.busy || before.loading || before.draftView) return;
+      checking = true;
+      try {
+        const [latest, scan] = await Promise.all([
+          api.nativeStoreLayout(), api.scanStatus().catch(() => null),
+        ]);
+        if (!mounted) return;
+        setSyncUnavailable(false);
+        setLastCheckedAt(Date.now());
+        const catalogChanged = !!scan && catalogRevisionRef.current !== null &&
+          scan.catalogRevision !== catalogRevisionRef.current;
+        if (scan) catalogRevisionRef.current = scan.catalogRevision;
+        const current = liveRef.current;
+        if (!current.source || !current.layout || current.busy ||
+            current.loading || current.draftView) return;
+        if (!catalogChanged &&
+            publishedSnapshotKey(latest) === publishedSnapshotKey(current.source)) {
+          setRemoteChanged(false);
+          return;
+        }
+        if (JSON.stringify(current.layout) !==
+            JSON.stringify(current.source.activeLayout || current.source.layout)) {
+          const publishedLayoutChanged = latest.revision !== current.source.revision ||
+            latest.activeSource !== current.source.activeSource ||
+            latest.activeLayoutSource !== current.source.activeLayoutSource ||
+            JSON.stringify(latest.activeLayout || latest.layout) !==
+              JSON.stringify(current.source.activeLayout || current.source.layout);
+          setRemoteChanged(publishedLayoutChanged);
+          if (catalogChanged ||
+              JSON.stringify(latest.products) !== JSON.stringify(current.source.products)) {
+            setSource(previous => previous && { ...previous,
+              products: latest.products, missingProductIds: latest.missingProductIds });
+            setPreviewRequest(value => value + 1);
+          }
+          return;
+        }
+        applyPublished(latest);
+      } catch {
+        if (mounted) setSyncUnavailable(true);
+      } finally { checking = false; }
+    }
+    function onVisibilityChange() {
+      if (document.visibilityState === 'visible') void refreshPublishedSnapshot();
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const timer = window.setInterval(() => void refreshPublishedSnapshot(), 30000);
+    return () => {
+      mounted = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
 
   const signature = layout ? JSON.stringify(layout) : '';
   useEffect(() => {
@@ -406,7 +515,8 @@ export default function NativeStoreEditor() {
   }
 
   const locked = busy || loading;
-  const canPublish = dirty && !locked && !previewing && previewSignature === signature;
+  const canPublish = dirty && !locked && !remoteChanged && !previewing &&
+    previewSignature === signature;
   async function publish() {
     if (!layout || !source || !canPublish) return;
     setBusy(true); setError(''); setNotice('');
@@ -459,6 +569,9 @@ export default function NativeStoreEditor() {
     </div>
     {error && <div className="alert" role="alert">{error}</div>}
     {notice && <div className="native-store-notice" role="status"><Check size={16} />{notice}</div>}
+    {remoteChanged && <div className="native-store-v2-stale" role="status">
+      <span>The published Store layout changed while you were editing. Your draft is still visible here; reload to review the new layout before publishing.</span>
+    </div>}
     {source.activeSource === 'v2' && <div className="native-store-v2-stale" role="status">
       <span>The preview starts from the layout currently sent to your PS5. Publishing changes here makes this edited layout active and replaces the published flexible layout.</span>
       <button className="btn btn-soft btn-small" disabled={dirty || locked} onClick={() => setDraftView(true)}>Open flexible draft</button>
@@ -470,11 +583,16 @@ export default function NativeStoreEditor() {
       <button className="btn btn-soft btn-small" disabled={locked} onClick={() => setPreviewRequest(n => n + 1)}>Retry preview</button>
     </div>}
     <div className="surface-panel native-store-live-preview" ref={previewRef}>
-      <div className="native-store-heading"><div><span className="eyebrow">LIVE CATALOG PREVIEW</span><h3>{activeTab?.label || 'Store'} on your PS5</h3></div>
-        <span role="status">{previewing || previewSignature !== signature ? 'Updating preview…' :
-          previewError ? 'Preview needs correction' : dirty ? 'Unpublished changes' : 'Current layout'}</span>
+      <div className="native-store-heading"><div><span className="eyebrow">SERVER LAYOUT PREVIEW</span><h3>{activeTab?.label || 'Store'} preview</h3></div>
+        <span role="status">{remoteChanged ? 'Backend changed · reload' :
+          syncUnavailable ? 'Backend check unavailable' :
+          previewing || previewSignature !== signature ? 'Updating preview…' :
+          previewError ? 'Preview needs correction' : dirty ? 'Unpublished changes' : 'Published snapshot'}</span>
       </div>
-      <p>Shows the ordered tabs, banners, artwork and games selected by the same server preview used for the console layout. Final spacing and animation are drawn by the PS5.</p>
+      <p>Shows the backend's tabs, artwork and games in saved Store slots. Slide and card focus selected here are local to this browser; your PS5 may show another selection until you navigate it.
+        {activeTabId === 'BROWSE' && <> Browse uses a saved PS5 layout. Its shelves may have different card counts, positions and order on your console until that console's layout is captured.</>}
+      </p>
+      {lastCheckedAt && <small className="native-store-preview-checked">Backend checked {new Date(lastCheckedAt).toLocaleTimeString()}</small>}
       <StoreCanvas tabs={tabs} tab={activeTab} preview={previewTab}
         selectedSectionKey={activeSection?.key || ''}
         onTab={id => { setActiveTabId(id); setActiveSectionKey(''); }}

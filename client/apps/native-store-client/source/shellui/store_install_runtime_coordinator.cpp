@@ -311,6 +311,17 @@ StoreInstallRuntimeCoordinator::pre_bgs_snapshot() const {
   return pre_bgs_;
 }
 
+bool StoreInstallRuntimeCoordinator::has_active_install_or_queue() const {
+  std::lock_guard<std::mutex> report_lock(report_mutex_);
+  const auto state = status_.state();
+  return !waiting_.empty() ||
+      state == StoreInstallUiState::dispatching ||
+      state == StoreInstallUiState::accepted ||
+      state == StoreInstallUiState::transferring ||
+      state == StoreInstallUiState::finalizing ||
+      state == StoreInstallUiState::uncertain;
+}
+
 void StoreInstallRuntimeCoordinator::note_observer_ready(bool ready) noexcept {
   std::lock_guard<std::mutex> owner_lock(owner_mutex_);
   std::lock_guard<std::mutex> report_lock(report_mutex_);

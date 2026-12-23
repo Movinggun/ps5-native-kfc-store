@@ -42,6 +42,13 @@ constexpr uintptr_t kMaxShellElfBytes = 64u * 1024u * 1024u;
 constexpr const char *kStateDir = "/system_tmp/HomebrewTab";
 constexpr const char *kRuntimeDir = "/data/HomebrewTabRuntime";
 constexpr const char *kLoadedPid = "/data/HomebrewTabRuntime/loaded.pid";
+constexpr const char *kServerSetupPid =
+    "/data/HomebrewTabRuntime/server-setup.pid";
+constexpr const char *kServerControlDir = "/data/KfcStoreControl";
+constexpr const char *kServerChangeBootMarker =
+    "/system_tmp/HomebrewTab/server-change-pending";
+constexpr const char *kStagedServerOrigin =
+    "/data/kfcstore/server-origin.next";
 constexpr const char *kAttemptPid = "/system_tmp/HomebrewTab/attempt.pid";
 constexpr const char *kInjectLock = "/system_tmp/HomebrewTab/inject.lock";
 constexpr const char *kDisabledFlag = "/data/HomebrewTab/disabled";
@@ -95,6 +102,64 @@ bool write_attempt_marker(pid_t pid, uint64_t generation) {
     return false;
   }
   return true;
+}
+
+bool mark_server_change_boot() {
+  const int marker = open(kServerChangeBootMarker,
+      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if (marker >= 0) return close(marker) == 0;
+  if (errno != EEXIST) return false;
+  struct stat existing{};
+  return lstat(kServerChangeBootMarker, &existing) == 0 &&
+      S_ISREG(existing.st_mode) && existing.st_uid == 0 &&
+      existing.st_nlink == 1 && (existing.st_mode & 022) == 0;
+}
+
+bool request_server_setup(pid_t pid, uint64_t generation) {
+  // Only the elevated launcher may write the control mailbox. ShellUI can
+  // read it but an ordinary process cannot forge, replace, or delete it.
+  if (geteuid() != 0 ||
+      (mkdir(kServerControlDir, 0755) != 0 && errno != EEXIST)) return false;
+  const int dir_fd = open(kServerControlDir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if (dir_fd < 0) return false;
+  struct stat directory{};
+  bool okay = fstat(dir_fd, &directory) == 0 && S_ISDIR(directory.st_mode) &&
+      directory.st_uid == 0 && (directory.st_mode & 022) == 0;
+  unsigned long long sequence = 0;
+  if (okay) {
+    const int previous = openat(dir_fd, "server-setup.request", O_RDONLY | O_NOFOLLOW);
+    if (previous >= 0) {
+      struct stat info{};
+      char prior[96]{};
+      if (fstat(previous, &info) != 0 || !S_ISREG(info.st_mode) ||
+          info.st_nlink != 1 || info.st_uid != 0 || (info.st_mode & 022) != 0 ||
+          info.st_size <= 0 || info.st_size >= static_cast<off_t>(sizeof(prior)) ||
+          read(previous, prior, sizeof(prior) - 1) != info.st_size ||
+          std::sscanf(prior, "%*lld %*llu %llu", &sequence) != 1)
+        okay = false;
+      (void)close(previous);
+    } else if (errno != ENOENT) okay = false;
+  }
+  if (!okay || sequence == ~0ull) { (void)close(dir_fd); return false; }
+  // This marker is wiped by reboot and prevents an active helper session from
+  // changing origin on the same boot.
+  if (!mark_server_change_boot()) { (void)close(dir_fd); return false; }
+  char temporary[] = "/data/KfcStoreControl/server-setup.request.XXXXXX";
+  const int fd = mkstemp(temporary);
+  if (fd < 0) { (void)close(dir_fd); return false; }
+  char text[96];
+  const int length = std::snprintf(text, sizeof(text), "%ld %llu %llu\n",
+      static_cast<long>(pid), static_cast<unsigned long long>(generation),
+      sequence + 1);
+  okay = length > 0 && length < static_cast<int>(sizeof(text)) &&
+      write(fd, text, static_cast<size_t>(length)) == length &&
+      fchmod(fd, 0644) == 0 && fsync(fd) == 0;
+  okay = close(fd) == 0 && okay;
+  if (okay) okay = renameat(dir_fd, temporary, dir_fd, "server-setup.request") == 0 &&
+                    fsync(dir_fd) == 0;
+  if (!okay) (void)unlink(temporary);
+  (void)close(dir_fd);
+  return okay;
 }
 
 bool same_shell(pid_t pid, uint64_t generation) {
@@ -321,7 +386,18 @@ int main() {
   }
   if (marker_matches(kLoadedPid, shell_pid, generation)) {
     LOG_INFO("HomebrewTabShell is already loaded in pid=%d", shell_pid);
-    console_status("Already loaded on this boot. Waiting for Store.");
+    if (request_server_setup(shell_pid, generation))
+      console_status("Open the PS5 keyboard to change Store server; reboot after saving.");
+    else
+      console_status("Already loaded. Could not open server editor.");
+    close(lock_fd);
+    return 0;
+  }
+  if (marker_matches(kServerSetupPid, shell_pid, generation)) {
+    if (request_server_setup(shell_pid, generation))
+      console_status("Store server setup is open or will reopen on PS5.");
+    else
+      console_status("Could not reopen server setup.");
     close(lock_fd);
     return 0;
   }
@@ -361,6 +437,17 @@ int main() {
     return 1;
   }
 
+  struct stat staged_server{};
+  const bool staged_exists = lstat(kStagedServerOrigin, &staged_server) == 0;
+  const bool staged_missing = !staged_exists && errno == ENOENT;
+  if ((!staged_exists && !staged_missing) ||
+      (staged_missing && !mark_server_change_boot())) {
+    LOG_ERROR("Could not mark this boot before server setup");
+    console_status("Cannot protect server setup on this boot. Reboot and retry.");
+    close(lock_fd);
+    return 1;
+  }
+
   LOG_INFO("Injecting HomebrewTabShell (%zu bytes) into SceShellUI pid=%d",
            shell_size, shell_pid);
   console_status("Loading hook into ShellUI...");
@@ -390,6 +477,12 @@ int main() {
     if (marker_matches(kLoadedPid, shell_pid, generation)) {
       LOG_INFO("HomebrewTabShell ready in SceShellUI pid=%d", shell_pid);
       console_status("Hook armed. Waiting for catalog and Store.");
+      close(lock_fd);
+      return 0;
+    }
+    if (marker_matches(kServerSetupPid, shell_pid, generation)) {
+      LOG_INFO("HomebrewTabShell waiting for first-run server address");
+      console_status("Enter Store server IP:port on the PS5 keyboard.");
       close(lock_fd);
       return 0;
     }

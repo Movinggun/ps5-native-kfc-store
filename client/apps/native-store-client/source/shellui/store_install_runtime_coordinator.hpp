@@ -79,6 +79,8 @@ public:
   bool reconcile_once();
   std::string numeric_report() const;
   bool private_key_pending() const;
+  // True while a Store install is in flight or a verified queue has entries.
+  bool has_active_install_or_queue() const;
 
   void before_helper_stop() noexcept override;
   void after_helper_launch(StoreResidentLaunchKeyResult result,

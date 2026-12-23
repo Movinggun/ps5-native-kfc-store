@@ -113,9 +113,10 @@
 .native-store-footer .native-store-help { margin-top: 4px; }
 @media (max-width: 1020px) { .native-store-editor .native-store-workspace { grid-template-columns: minmax(0, 1fr); } }
 
-/* The canvas uses the same stock slot selection as the console. */
+/* The canvas uses the bundled stock slot shape for its browser projection. */
 .native-store-live-preview { display: grid; gap: 12px; }
 .native-store-live-preview > p { margin: 0 0 4px; color: #a9bad6; font-size: 13px; line-height: 1.45; }
+.native-store-preview-checked { color: #8495b4; font-size: 11px; }
 .native-store-screen { overflow: auto; max-height: min(75vh, 760px); min-height: 450px;
   scrollbar-width: thin; scrollbar-color: #4b5262 #080a11;
   border: 1px solid #35435d; border-radius: 14px; color: #f7f7fa;
@@ -125,7 +126,7 @@
 .native-store-screen::-webkit-scrollbar-track { background: #080a11; }
 .native-store-screen::-webkit-scrollbar-thumb { background: #4b5262; border-radius: 9px; }
 .native-store-screen-header { position: sticky; top: 0; z-index: 5; padding: 23px 4.5% 12px;
-  background: linear-gradient(#05060be8, #05060bdc 82%, #05060b00); }
+  background: #05060b; }
 .native-store-screen-brand { display: flex; align-items: center; gap: 12px; font-size: clamp(15px, 1.5vw, 22px); font-weight: 350; letter-spacing: .02em; }
 .native-store-screen-brand span { position: relative; display: grid; place-items: center; width: 30px; height: 30px;
   background: #1770bb; clip-path: polygon(11% 12%, 87% 12%, 100% 89%, 48% 100%, 0 88%); font-size: 15px; }
@@ -140,7 +141,7 @@
 .native-store-screen-icons { display: flex; gap: clamp(10px, 1.7vw, 24px); margin-left: auto; color: #fff; }
 .native-store-screen-icons svg { width: clamp(15px, 1.4vw, 21px); height: auto; }
 .native-store-screen-body { padding: 10px 0 40px; }
-.native-store-screen-body.has-lead-carousel { margin-top: -112px; padding-top: 0; }
+.native-store-screen-body.has-lead-carousel { padding-top: 0; }
 .native-store-screen-empty { padding: 100px 8%; color: #c9ccd5; text-align: center; }
 .native-store-screen-section { position: relative; display: block; width: 100%; margin: 0 0 18px; padding: 0;
   overflow: hidden; border: 0; background: transparent; color: #fff; text-align: left; }
@@ -158,33 +159,22 @@
 .native-store-screen-stock-section:hover .native-store-screen-edit-cue,
 .native-store-screen-stock-section:focus-within .native-store-screen-edit-cue,
 .native-store-screen-stock-section.selected .native-store-screen-edit-cue { opacity: 1; transform: none; }
-.native-store-screen-carousel { position: relative; width: 100%; aspect-ratio: 16 / 9;
-  overflow: hidden; background: #05060b; }
-.native-store-screen-carousel-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.native-store-screen-carousel::after { content: ''; position: absolute; inset: 0; pointer-events: none;
-  background: linear-gradient(90deg, #000c, #0005 44%, transparent 78%), linear-gradient(0deg, #0008, transparent 38%); }
-.native-store-screen-carousel-content { position: absolute; z-index: 1; left: 9%; top: 22%; width: 43%;
-  display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
-.native-store-screen-carousel-feature { display: block; width: 100%; max-width: 772px; aspect-ratio: 772 / 294;
-  object-fit: cover; }
-.native-store-screen-carousel-content strong { font-size: clamp(26px, 2.4vw, 48px); line-height: 1.05;
-  font-weight: 500; text-wrap: balance; }
-.native-store-screen-carousel-content > span { display: -webkit-box; overflow: hidden; max-width: 760px;
-  font-size: clamp(12px, 1.2vw, 22px); line-height: 1.35; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.native-store-screen-carousel-gallery { position: absolute; z-index: 2; left: 9%; right: 9%; bottom: 7%; }
-.native-store-screen-carousel-gallery-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.native-store-screen-carousel-gallery .native-store-screen-section-title { margin-bottom: 11px;
-  font-size: clamp(15px, 1.45vw, 26px); }
-.native-store-screen-carousel-gallery-heading small { color: #ddd; font-size: clamp(9px, .75vw, 12px); }
-.native-store-screen-carousel-thumbnails { display: flex; gap: 1.5%; overflow-x: auto; scrollbar-width: thin; }
-.native-store-screen-carousel-thumbnails button { position: relative; flex: 0 0 18%; min-width: 0; padding: 0;
-  border: 2px solid transparent; border-radius: 3px; background: #12141c; color: #fff; text-align: left; cursor: pointer; }
-.native-store-screen-carousel-thumbnails button.current { border-color: #fff; }
-.native-store-screen-carousel-thumbnails button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
-.native-store-screen-carousel-thumbnails img { display: block; width: 100%; aspect-ratio: 236 / 133; object-fit: cover; }
-.native-store-screen-carousel-thumbnails span { position: absolute; bottom: 0; left: 0; right: 0;
-  display: block; overflow: hidden; padding: 14px 6px 4px; background: linear-gradient(transparent, #000c);
-  font-size: clamp(9px, .75vw, 12px); white-space: nowrap; text-overflow: ellipsis; }
+.native-store-screen-carousel { position: relative; width: 100%; overflow: hidden; background: #05060b; }
+.native-store-screen-slide-state { position: absolute; z-index: 4; right: 16px; bottom: 12px;
+  padding: 5px 9px; border: 1px solid #ffffff55; border-radius: 5px;
+  background: #050913d9; color: #e3e8f4; font-size: 11px; pointer-events: none; }
+.native-store-screen-carousel-slot { position: absolute; display: block; object-fit: cover; }
+.native-store-screen-carousel-slot.backdrop { z-index: 0; }
+.native-store-screen-carousel-slot.feature { z-index: 1; }
+.native-store-screen-carousel-slot.thumbnail { z-index: 3; padding: 0; border: 2px solid transparent;
+  border-radius: 3px; background: #12141c; cursor: pointer; }
+.native-store-screen-carousel-slot.thumbnail.current { border-color: #fff; }
+.native-store-screen-carousel-slot.thumbnail:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+.native-store-screen-carousel-slot.thumbnail img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.native-store-screen-carousel-text { position: absolute; z-index: 2; display: flex; align-items: center;
+  overflow: hidden; color: #fff; font-weight: 350; line-height: 1.2; }
+.native-store-screen-carousel-text.headline { font-size: clamp(16px, 1.7vw, 30px); }
+.native-store-screen-carousel-text.heading { font-size: clamp(13px, 1.4vw, 25px); }
 .native-store-screen-feature { aspect-ratio: 1920 / 418; background: #14151d; }
 .native-store-screen-feature.lead { aspect-ratio: 16 / 9; }
 .native-store-screen-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -202,6 +192,21 @@
 .native-store-screen-stock-title { position: absolute; top: 3%; left: 9%; z-index: 2;
   font-size: clamp(15px, 1.5vw, 26px); }
 .native-store-screen-catalog { min-height: 170px; padding: 28px 9%; }
+.native-store-screen-discover { padding: 28px 9% 34px; }
+/* 1920px Store canvas: 172px left inset, 370px cards and 32px gaps.
+   Extend the strip to the right edge so an offscreen fifth card can peek in. */
+.native-store-screen-discover-list { display: flex; width: 111%; gap: 1.83%; overflow-x: auto; scrollbar-width: thin; }
+.native-store-screen-discover-card { position: relative; display: block; flex: 0 0 21.16%; min-width: 0;
+  padding: 0; border: 2px solid transparent; background: #171921; color: #fff;
+  text-align: left; cursor: pointer; }
+.native-store-screen-discover-card.current { border-color: #dbe2f6; }
+.native-store-screen-discover-card img { display: block; width: 100%; aspect-ratio: 370 / 209;
+  object-fit: cover; }
+.native-store-screen-discover-card::after { content: ''; position: absolute; inset: 50% 0 0;
+  background: linear-gradient(transparent, #0009); pointer-events: none; }
+.native-store-screen-discover-card span { position: absolute; z-index: 1; left: 6%; right: 6%; bottom: 9%;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: clamp(11px, 1vw, 20px); }
 .native-store-screen-section-title { display: block; margin: 0 0 14px; font-size: clamp(16px, 1.65vw, 24px); font-weight: 350; }
 .native-store-screen-card-list { display: flex; gap: 1.4%; overflow-x: auto; scrollbar-width: thin; }
 .native-store-screen-card { position: relative; display: block; flex: 0 0 23.5%; min-width: 0; overflow: hidden;
@@ -226,22 +231,15 @@
 .native-store-drag-handle { flex: none; color: #91a7c9; }
 .native-store-order .drop-target, .native-store-section-row.drop-target,
 .native-store-pins > div.drop-target { outline: 2px dashed #a8c2ff; outline-offset: 2px; background: #294777; }
-@media (max-width: 1500px) {
-  .native-store-screen-carousel-content > span { display: none; }
-}
 @media (max-width: 800px) {
   .native-store-screen { min-height: 340px; }
   .native-store-screen-header { padding: 15px 4% 10px; }
   .native-store-screen-nav { overflow-x: auto; }
   .native-store-screen-icons { display: none; }
-  .native-store-screen-body.has-lead-carousel { margin-top: -90px; }
   .native-store-screen-carousel { min-height: 400px; }
-  .native-store-screen-carousel-content { top: 29%; width: 65%; }
-  .native-store-screen-carousel-content > span { display: none; }
-  .native-store-screen-carousel-gallery-heading small { display: none; }
-  .native-store-screen-carousel-thumbnails button { flex-basis: 30%; }
   .native-store-screen-feature, .native-store-screen-feature.lead { min-height: 230px; }
   .native-store-screen-feature-content { max-width: 95%; padding: 18px; }
   .native-store-screen-card { flex-basis: 43%; }
+  .native-store-screen-discover-card { flex-basis: 43%; }
   .native-store-screen-catalog.grid .native-store-screen-card-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

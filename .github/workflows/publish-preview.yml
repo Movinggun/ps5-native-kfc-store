@@ -1,4 +1,4 @@
-name: Publish v0.1.5 preview release
+name: Publish v0.2.0 preview release
 
 on:
   push:
@@ -13,22 +13,80 @@ jobs:
   release:
     if: github.repository == 'Movinggun/ps5-native-kfc-store'
     runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: v0.2.0
+      # Git blob and SHA-256 of the console-tested Release ELF.
+      ELF_BLOB_SHA: 1da5778bc42bf766a5234eb10115ae3c1892c51d
+      ELF_SHA256: 4d5d6bab8e746ababebfdcee1bd11847007736b1580367c713821444ba231be5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Check release version
+        run: test "$(node -p "require('./backend/package.json').version")" = "${RELEASE_VERSION#v}"
+      - name: Build and verify the admin preview
+        run: |
+          npm ci --prefix backend/admin-app
+          npm run build --prefix backend/admin-app
+          git diff --exit-code -- backend/web
+      - name: Check standalone backend source
+        run: cd backend && node scripts/check-release.js
       - name: Package the standalone backend source
         run: cd backend && npm run release:source
+      - name: Make the Windows backend ZIP from the same source archive
+        run: |
+          python3 - <<'PY'
+          import os
+          import tarfile
+          import zipfile
+          from pathlib import Path, PurePosixPath
+
+          name = f"native-store-public-{os.environ['RELEASE_VERSION']}"
+          archive = Path('../releases') / f'{name}.tar.gz'
+          output = Path('../releases') / f'{name}.zip'
+          with tarfile.open(archive, 'r:gz') as source, zipfile.ZipFile(output, 'w') as target:
+              members = source.getmembers()
+              names = set()
+              for member in members:
+                  path = PurePosixPath(member.name)
+                  if (not member.isfile() or not path.parts or path.is_absolute()
+                          or '..' in path.parts
+                          or path.parts[0] != name):
+                      raise ValueError(f'Unexpected archive member: {member.name}')
+                  if member.name in names:
+                      raise ValueError(f'Duplicate archive member: {member.name}')
+                  payload = source.extractfile(member).read()
+                  info = zipfile.ZipInfo(member.name, date_time=(2026, 1, 1, 0, 0, 0))
+                  info.external_attr = 0o100644 << 16
+                  target.writestr(info, payload, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+                  names.add(member.name)
+          if f'{name}/start-store.cmd' not in names:
+              raise ValueError('Windows launcher is missing from backend source archive')
+          print(f'Windows ZIP contains {len(names)} files from the source archive')
+          PY
+          (cd ../releases && sha256sum "native-store-public-${RELEASE_VERSION}.zip" > "native-store-public-${RELEASE_VERSION}.zip.sha256")
+          (cd ../releases && sha256sum --check "native-store-public-${RELEASE_VERSION}.zip.sha256")
       - name: Retrieve and verify the matching ELF
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/git/blobs/4c48e32d6e218609a8ca794ac6d81baee01fe129" --jq '.content' | base64 --decode > NativeStore.elf
-          printf '%s  NativeStore.elf\n' '5118f9dbb6606201aa66ebb0bc886b5934c7fc6a4120b8dbadc8eee7c6385206' > NativeStore.elf.sha256
+          if [[ "$ELF_BLOB_SHA" == REPLACE_* || "$ELF_SHA256" == REPLACE_* ]]; then
+            echo '::error::Set the verified ELF blob and SHA-256 before publishing'
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$ELF_BLOB_SHA" --jq '.content' | base64 --decode > NativeStore.elf
+          printf '%s  NativeStore.elf\n' "$ELF_SHA256" > NativeStore.elf.sha256
           sha256sum --check NativeStore.elf.sha256
       - name: Publish preview release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.1.5 ../releases/native-store-public-v0.1.5.tar.gz ../releases/native-store-public-v0.1.5.tar.gz.sha256 NativeStore.elf NativeStore.elf.sha256 client/NOTICE.md client/LICENSE --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'v0.1.5 preview' --notes-file RELEASE_NOTES.md --prerelease
+          gh release create "$RELEASE_VERSION" \
+            "../releases/native-store-public-${RELEASE_VERSION}.tar.gz" \
+            "../releases/native-store-public-${RELEASE_VERSION}.tar.gz.sha256" \
+            "../releases/native-store-public-${RELEASE_VERSION}.zip" \
+            "../releases/native-store-public-${RELEASE_VERSION}.zip.sha256" \
+            NativeStore.elf NativeStore.elf.sha256 client/NOTICE.md client/LICENSE \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "${RELEASE_VERSION} preview" --notes-file RELEASE_NOTES.md --prerelease

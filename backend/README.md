@@ -8,81 +8,66 @@ SMB service, or private NAS database.
 
 **SOURCE CODE ONLY. NO GAMES, PKGs, OR HOSTABLE GAME MEDIA ARE INCLUDED OR
 DISTRIBUTED. Self-hosters must provide content they are authorized to use.**
-The two UI screenshots below are documentation captures; they are not media
-files for the server catalog.
+The UI screenshots below are documentation captures; they are not media files
+for the server catalog.
 
 The server scans your configured folders for PKGs and reads their embedded
 metadata and artwork to build its catalog. You do not need to enter every game
-by hand. The public server and corrected ELF completed a two-game queued
-install check on one PS5 running firmware 13.20. The original Store
-overlay and its ELF are prepared in
-the companion client project, not shipped in this server directory.
+by hand. The v0.2.0 server and matching ELF completed a first-run setup and
+single-game install check on one PS5 running firmware 13.20; an earlier public
+build completed a two-game queued install check. The original Store overlay
+and its ELF are built from the [client source](../client/README.md), not
+shipped in this server directory.
 
 ## Quick start
 
-The server runs on a PC or NAS on the same network as a jailbroken PS5. You
-also need a compatible native Store ELF on the console; this backend alone
-does not modify the PS5. For the easiest console setup, use the compiled
-`NativeStore.elf` offered as a separate asset in a matching release. Building
-that ELF from source is optional. The companion ELF has been observed on
-firmware 13.20. Other firmware versions are unverified. No game PKGs come
-with either download.
+The server runs on a PC or NAS that your jailbroken PS5 can reach. No games
+or PKGs are included. Bring your own authorized packages and the matching
+`NativeStore.elf` release asset.
 
-1. Install [Node.js](https://nodejs.org/) 22.13 or newer on the PC or NAS, then
-   extract this source archive into a folder you control. Open a terminal in
-   that folder and run `npm ci` once to install the server's image processing
-   dependency. The release includes the built admin page, so ordinary users do
-   not need to build the web UI.
-2. In that folder, copy `config.example.json` to `config.json`. Keep the
-   original as a reference. The server creates `catalog.json` when it scans.
-3. Edit `config.json`. Set `listen.host` to `0.0.0.0` so the PS5 can connect,
-   keep or change port `4178`, and set `publicOrigin` to this computer's LAN
-   address, such as `http://172.16.1.10:4178`. Point `packageDirectories` at
-   the folders containing your PKGs. Allow that port through the host firewall
-   if needed. You may leave `artworkDirectories` empty: the scanner extracts
-   embedded artwork into the server's `data/artwork` folder.
-4. Put your own authorized `.pkg` files in those folders. The server scans at
-   startup and every 30 seconds. A new or changed file is listed only after it
-   has been unchanged for 60 seconds, so allow time for a copy to finish and
-   for the next scan. The scanner reads the real title ID, content ID, version,
-   package type, and embedded artwork. You do not need to fill out a catalog.
-5. In a terminal in the server folder, set an admin token and keep it private.
-   These commands show it once so you can copy it into a password manager and
-   the `/admin` page; do not share it.
-   For PowerShell, run:
+1. Extract the backend archive. On Windows, double-click
+   **`start-store.cmd`**. If Node.js is missing or older than 22.13, the
+   launcher downloads and verifies official Node.js 24.24.0 into an ignored
+   `.runtime` folder beside the launcher. This first launch needs internet
+   access, but no administrator rights. On Linux, install
+   [Node.js](https://nodejs.org/) **22.13 or newer**, open a terminal in the
+   extracted folder, and run `node start.js` (or `npm start`). The launcher
+   installs missing server dependencies automatically.
+2. On a new server, Windows opens the setup page in your browser. A Linux or
+   headless NAS prints a **one-time setup link** in the terminal; open that
+   link in a browser on your private network. The link expires when setup
+   finishes. This page uses a temporary port; the PS5 should use the address
+   shown after setup, usually on port 4178.
+3. Choose an admin password, browse to one or more package folders on the
+   server, and use **Check** to confirm each folder is readable. Choose the
+   LAN address your PS5 can reach. The wizard shows detected addresses and
+   starts the server automatically when you select **Create my Store**.
+4. Sign in to the admin page with that password. **Overview → Setup check**
+   shows whether your folders are readable, whether the server answers at
+   the PS5 address, and how many packages the scanner has found. Put your own
+   PKGs in a selected folder and choose **Rescan folders** or wait for the
+   automatic scan. A new file appears after copying stops and it settles.
+   New wizard setups check every 10 seconds and wait 15 seconds of unchanged
+   file size; existing hand-written configs keep their own scan timing.
+5. Load the matching `NativeStore.elf` on the PS5 and enter the displayed
+   PS5 server address when prompted. Open the original PlayStation Store after
+   the **Catalog ready** notification. If your ELF predates on-console setup,
+   use the [manual origin file](#switching-servers) instead.
 
-   ```powershell
-   $env:NATIVE_STORE_ADMIN_TOKEN = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
-   Write-Output $env:NATIVE_STORE_ADMIN_TOKEN
-   ```
+The first-run page looks like this before you enter your own password, folder
+paths, and LAN address:
 
-   On Linux or macOS, use:
+![First-run backend setup page with empty example fields](docs/screenshots/first-run-setup.png)
 
-   ```sh
-   export NATIVE_STORE_ADMIN_TOKEN="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
-   printf '%s\n' "$NATIVE_STORE_ADMIN_TOKEN"
-   ```
+Keep the terminal window running while the Store is in use. If Windows asks
+about firewall access, allow the server on your private network. Closing the
+terminal stops the server. The admin page is at
+`http://<your-LAN-IP>:4178/admin` unless you chose another port.
 
-6. Run `node src/server.js`. Open `http://<your-LAN-IP>:4178/api/health` in a
-   browser to confirm it reports `ok: true` and shows your game and package
-   counts. If you just copied PKGs, wait for the settle period and next scan.
-   Open `/admin` at the same address and enter the token from step 5 to edit
-   tabs and shelves, review discovered packages, and manage console access.
-   You can rescan or correct a package's title, type, or game grouping there.
-7. On your PC, make a plain text file named `server-origin.txt` containing
-   only that `publicOrigin` on one line. Connect to the PS5 with your usual
-   FTP client, create `/data/kfcstore`, and upload the file there. In the FTP
-   client's file properties, set the folder to owner-only permissions `0700`
-   and the file to owner read/write `0600`. If this PS5 was paired with a
-   different server before, follow [Switching servers](#switching-servers)
-   first.
-   Then load `NativeStore.elf` from the
-   matching release using your usual jailbreak payload loader. If you prefer,
-   build the companion client source yourself instead. The console client will
-   create its console ID and request access automatically. Wait about 20–30
-   seconds after loading the ELF before opening the original PlayStation
-   Store, so the helper can fetch its first catalog. If the Store opened too
-   early and has empty cards, return Home and reopen it on the same boot.
+The setup wizard is for first use. Existing deployments with `config.json`
+and `NATIVE_STORE_ADMIN_TOKEN` keep working. See
+[Advanced manual setup](#advanced-manual-setup) for service configuration,
+custom folders, and optional artwork.
 
 ## What it provides
 
@@ -127,21 +112,22 @@ above was also tested with a two-game queued install on firmware 13.20.
 
 The browser editor previews a full Store tab using the selected games and
 artwork. You can drag tabs and shelves, then click a banner or shelf in the
-preview to edit it. The PS5 draws final spacing and animation itself.
-The stock scene geometry used by this preview was observed on firmware 13.20;
+preview to edit it. The preview currently uses a saved native scene template;
+Browse card count and order can differ on the PS5. The PS5 draws final spacing
+and animation itself. The saved geometry was observed on firmware 13.20;
 other firmware versions have not been checked.
 
 ![Visual editor for Store tabs and shelves](docs/screenshots/admin-layout.png)
 
 ![Visual editor preview of the PS5 games shelf](docs/screenshots/admin-ps5-games.png)
 
-## Requirements and setup
+## Advanced manual setup
 
 - Node.js 22.13 or newer. The server uses `sharp` to prepare and verify
   artwork. The built admin page is included; rebuilding it from source uses
   React, Lucide, TypeScript, and Vite.
-- A server reachable by the PS5 on your LAN. Keep the administrator token
-  private; use HTTPS or a trusted LAN for administration.
+- A server reachable by the PS5 on your LAN. Keep the administrator password
+  private; use HTTPS or a trusted LAN for remote administration.
 - Your own authorized `.pkg` files. Embedded package art is extracted
   automatically. You can add optional local artwork and game notes without
   editing the generated catalog.
@@ -198,21 +184,21 @@ priority. The server also makes size-matched Store banners for up to six games
 from the artwork already present on your server. Set `campaignArtwork` to
 `false` to disable these banners. No game images are bundled with the backend.
 
-Set a random administrator secret of at least 32 characters outside the repo.
-For example, in PowerShell:
+Existing operators can keep using a random administrator token of at least
+32 characters instead of the wizard password. For example, in PowerShell:
 
 ```powershell
 $env:NATIVE_STORE_ADMIN_TOKEN = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
-node src/server.js
+node start.js
 ```
 
 For a service, store that environment value in the service manager's protected
 configuration. `NATIVE_STORE_CONFIG` can point to a `config.json` elsewhere.
-Startup fails if the admin token or config is absent or invalid. Check
-`GET /api/health` after startup to see the indexed game and package counts.
-The first scan completes before the server begins listening. With no eligible
-PKGs yet, the server starts with an empty catalog and scans again at the
-configured interval.
+Without a config or administrator credential, `node start.js` opens first-time
+setup. Check `GET /api/health` after startup to see the indexed game and
+package counts. The server listens while the first scan runs in the
+background. With no eligible PKGs yet, it starts with an empty catalog and
+scans again at the configured interval.
 
 To maintain a catalog by hand instead, set `scan.enabled` to `false`, copy
 `catalog.example.json` to `catalog.json`, and edit that file. It needs the
@@ -226,22 +212,29 @@ ID: add that directory to `artworkDirectories` or remove its `cover` field.
 
 ### Switching servers
 
-The public-build console client reads its origin from
+Close the original Store, then send `NativeStore.elf` a second time on the same
+boot. Enter the new server IP and port in the PS5 keyboard. The client stages
+the change; reboot, start the jailbreak and ELF loader, load the ELF once, and
+open Store after **Catalog ready**. The previous server stays active until that
+reboot.
+
+For manual recovery or an older client without the keyboard, the console reads
+its origin from
 `/data/kfcstore/server-origin.txt` on the PS5 (visible inside ShellUI as
 `/user/data/kfcstore/server-origin.txt`). The file contains one HTTP(S) origin
 with no path or trailing slash, for example:
 
 ```text
-http://172.16.1.10:4178
+http://<your-LAN-IP>:4178
 ```
 
 The address is illustrative; replace it with your own reachable private LAN
 address. Set that origin to the same address as this server's `publicOrigin`. The
-client rejects missing or invalid configuration instead of falling back to a
-private address. For HTTP, use a private or loopback IPv4 address; use HTTPS
-for a public hostname. The launcher copies the operator selection to a
-private runtime file for the resident helper. To switch servers, reboot the
-console and leave the Store client unloaded. In FTP, rename
+client rejects invalid configuration instead of falling back to a private
+address. For HTTP, use a private or loopback IPv4 address; use HTTPS for a
+public hostname. The launcher copies the operator selection to a private
+runtime file for the resident helper. For manual recovery, reboot the console
+and leave the Store client unloaded. In FTP, rename
 `/data/KfcStoreRuntime` to a dated backup and rename `/data/kfcstore` to a
 different dated backup. Create a new `/data/kfcstore/server-origin.txt` with
 the new origin and the permissions above, then load the matching ELF. Keep the
@@ -254,13 +247,15 @@ ID should be shown in the Store UI; the secret and bearer stay native-side.
 
 ## Administrator workflow
 
-Open `/admin` in a browser and enter the admin token. The page keeps the token
-in this tab's session storage so a refresh does not sign you out; **Sign out**
+Open `/admin` in a browser and enter the password chosen during setup. The
+server gives the browser a temporary admin session token and keeps it in this
+tab's session storage so a refresh does not sign you out; **Sign out**
 removes it. The sidebar has **Overview**, **Catalog**, **Native Store**, and
 **Consoles**:
 
-1. **Overview** shows scan progress and counts. Choose **Rescan folders**
-   after adding packages, or wait for the automatic scan.
+1. **Overview** shows setup checks, folder readability, server reachability,
+   scan progress, and counts. Choose **Rescan folders** after adding packages,
+   or wait for the automatic scan.
 2. **Catalog** lists the detected games. Search for a title, choose **Edit
    game** to change its display title, description, genres, visibility, or
    local art, and choose **Correct package** to fix a package type, title, or
@@ -279,7 +274,7 @@ The native Store still renders through its existing section views; the editor
 checks whether a draft fits those views before allowing publication. Reload
 the original PlayStation Store after publishing to see the new catalog layout.
 
-All `/api/admin/*` requests require `Authorization: Bearer <admin token>`.
+All `/api/admin/*` data requests require `Authorization: Bearer <admin session or legacy token>`.
 Read the current revision before updating; a stale revision returns HTTP 409.
 
 1. `GET /api/admin/scan` shows the scanner's status. `POST /api/admin/scan`
@@ -360,7 +355,7 @@ working installation while scanning the source files. To inspect an exported
 release directory strictly, run
 `node scripts/check-release.js --release-dir /path/to/export`.
 Run `npm run release:source` to build a deterministic, source-only
-`native-store-public-v0.1.5.tar.gz` and adjacent SHA-256 file in the workspace
+`native-store-public-v0.2.0.tar.gz` and adjacent SHA-256 file in the workspace
 `releases/` directory. The archive is assembled from an explicit allowlist and
 is not uploaded to GitHub or npm by this command.
 Before any release, review the staged file list and search it for addresses,
@@ -381,8 +376,8 @@ assets to `web/`. Ordinary server setup uses only the top-level `npm ci`.
 This standalone backend is GPL-3.0. The Store projection and layout modules
 were extracted from the KFC Shop server in this workspace, with their
 validation and response rules preserved. The original native Store client and
-HomebrewTab source are also GPL-3.0; see the companion client repository for
-its own build dependencies and credits. This backend uses Node.js and `sharp`
+HomebrewTab source are also GPL-3.0; see the [client guide](../client/README.md) for
+its build dependencies and credits. This backend uses Node.js and `sharp`
 at runtime. The admin page uses React, React DOM, and Lucide; its build uses
 Vite and TypeScript. See
 [NOTICE.md](NOTICE.md) for precise companion client build and runtime credits.

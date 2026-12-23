@@ -272,7 +272,8 @@ function createCampaignArt({ dir, origin, sourceDir, enrichedDir }) {
     if (!Array.isArray(pages)) return storeSafe;
     function decorate(product) {
       const entry = current.entries.get(product.id);
-      if (!entry || product.packageKind !== "base" || product.name !== entry.title ||
+      if (!entry || !["base", "update"].includes(product.packageKind) ||
+          product.name !== entry.title ||
           !Array.isArray(product.media?.images) ||
           !product.media.images.some(item =>
             item.type === "HERO_BANNER" && (item.url ===

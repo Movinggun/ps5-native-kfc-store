@@ -93,7 +93,8 @@
     })[0];
     var coverOrigin = cover && /^(https?:\/\/[^/?#@]+)/.exec(cover.url);
     var bySize = artwork && artwork.bySize;
-    if (product.packageKind !== 'base' || !artwork ||
+    if ((product.packageKind !== 'base' && product.packageKind !== 'update') ||
+        !artwork ||
         typeof artwork !== 'object' || Array.isArray(artwork) ||
         Object.keys(artwork).length !== 2 || artwork.version !== 2 ||
         !bySize || typeof bySize !== 'object' || Array.isArray(bySize) ||

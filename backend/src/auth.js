@@ -1,12 +1,34 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const SECRET = /^kfcd_[A-Za-z0-9_-]{43}$/;
 const TOKEN = /^kfcs_[A-Za-z0-9_-]{43}$/;
 const POLL_INTERVAL_MS = 5 * 60 * 1000;
 const TOKEN_LIFETIME_MS = 180 * 24 * 60 * 60 * 1000;
+const ADMIN_SESSION_MS = 12 * 60 * 60 * 1000;
+
+function passwordRecord(password) {
+  const salt = crypto.randomBytes(16);
+  return { version: 1, salt: salt.toString("base64url"),
+    hash: crypto.scryptSync(password, salt, 64).toString("base64url") };
+}
+function readPasswordRecord(file) {
+  if (!fs.existsSync(file)) return null;
+  const record = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (record.version !== 1 || !/^[A-Za-z0-9_-]{22}$/.test(record.salt) ||
+      !/^[A-Za-z0-9_-]{86}$/.test(record.hash))
+    throw new Error("Invalid admin password file");
+  return record;
+}
+function passwordMatches(password, record) {
+  if (!record || typeof password !== "string" || password.length > 1024) return false;
+  const actual = crypto.scryptSync(password, Buffer.from(record.salt, "base64url"), 64);
+  return crypto.timingSafeEqual(actual, Buffer.from(record.hash, "base64url"));
+}
 
 function hash(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
@@ -22,6 +44,12 @@ function tokenFor(secret, epoch) {
     .digest("base64url");
 }
 function createAuth(state, config) {
+  const adminPassword = readPasswordRecord(config.adminCredentialsFile ||
+    path.join(config.dataDirectory, "admin-password.json"));
+  if (!adminPassword && !config.adminToken)
+    throw new Error("Admin password is not set. Run first-time setup on this computer.");
+  const adminSessions = new Map();
+  const loginAttempts = new Map();
   function permissions(row) {
     const all = new Set(row.permissions || []);
     for (const groupId of row.groups || [])
@@ -74,9 +102,34 @@ function createAuth(state, config) {
         (permission && !permissions(row).has(permission))) return null;
     return row;
   }
-  function admin(token) {
-    return typeof token === "string" && token.length === config.adminToken.length &&
+  function legacyAdminToken(token) {
+    return !!config.adminToken && typeof token === "string" &&
+      token.length === config.adminToken.length &&
       crypto.timingSafeEqual(Buffer.from(token), Buffer.from(config.adminToken));
+  }
+  function admin(token) {
+    if (legacyAdminToken(token)) return true;
+    const expiry = adminSessions.get(hash(String(token || "")));
+    if (!expiry) return false;
+    if (expiry <= Date.now()) { adminSessions.delete(hash(token)); return false; }
+    return true;
+  }
+  function adminLogin(password, remoteAddress) {
+    const key = hash(String(remoteAddress || "unknown"));
+    const now = Date.now();
+    const recent = (loginAttempts.get(key) || []).filter(time => now - time < 15 * 60 * 1000);
+    if (recent.length >= 10)
+      throw Object.assign(new Error("Too many login attempts. Try again in 15 minutes."), { status: 429 });
+    if (!passwordMatches(password, adminPassword) && !legacyAdminToken(password)) {
+      recent.push(now); loginAttempts.set(key, recent);
+      throw Object.assign(new Error("Incorrect admin password"), { status: 401 });
+    }
+    loginAttempts.delete(key);
+    for (const [digest, expiry] of adminSessions)
+      if (expiry <= now) adminSessions.delete(digest);
+    const token = crypto.randomBytes(32).toString("base64url");
+    adminSessions.set(hash(token), now + ADMIN_SESSION_MS);
+    return { token, expiresAt: new Date(now + ADMIN_SESSION_MS).toISOString() };
   }
   function updateConsole(id, patch) {
     const existing = state.read().consoles[id];
@@ -122,9 +175,9 @@ function createAuth(state, config) {
     const row = state.read().consoles[id];
     return row ? { ...row, permissions: [...permissions(row)] } : null;
   }
-  return { start, poll, authenticate, admin, updateConsole,
+  return { start, poll, authenticate, admin, adminLogin, updateConsole,
     consoleById,
     listConsoles: () => Object.values(state.read().consoles).map(publicConsole) };
 }
 
-module.exports = { createAuth, hash, tokenFor };
+module.exports = { createAuth, hash, tokenFor, passwordRecord, readPasswordRecord };

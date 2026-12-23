@@ -1,69 +1,42 @@
-# v0.1.5 preview
+# v0.2.0 preview
 
-This release contains the self-hosted native Store backend source, the PS5
-client source in the repository, and a separate `NativeStore.elf` release
-asset. **No games, PKGs, game media for hosting, or console firmware are
-included or distributed.** Provide only content you are authorized to use.
+This release adds first-time setup for the self-hosted backend and a PS5
+keyboard prompt for the backend address. The release includes a Windows ZIP,
+a Linux-friendly tar.gz archive, the separate `NativeStore.elf`, and matching
+SHA-256 files. The repository contains the backend and ELF source.
 
-The backend scans folders you configure for PS4 and PS5 PKGs. It reads their
-embedded title and content IDs, versions, package types, and artwork, and
-groups base games with updates and add-ons. Titles appear after each copied
-file settles. The admin page lets you review and correct the catalog without
-entering every game by hand.
+**No games, PKGs, game media for hosting, or console firmware are included or
+distributed.** Supply only content you are authorized to use.
 
-The native Store editor starts from the five-tab, 35-section layout captured
-from the working Store, including on a fresh server without a cached layout.
-Its browser preview uses the active console projection and the actual catalog
-artwork. Tabs and shelves can be reordered, renamed, hidden, and populated
-with featured or pinned games before publication. The admin page also manages
-console approvals, download speeds, and Browse and Download permissions.
-The preview uses the stock Store scene captured on firmware 13.20; other
-firmware versions may use different scene geometry and are unverified.
+## Start in a few steps
 
-Embedded package artwork works without any external lookup. Optional verified
-product artwork and locally generated, size-matched Store banners improve
-covers and hero sections. Operator supplied PNG, JPEG, and WebP art takes
-priority. Set `artworkEnrichment` or `campaignArtwork` to `false` to disable
-those optional features.
+1. Extract the backend ZIP on Windows and double-click `start-store.cmd`.
+   The launcher downloads a verified portable Node.js runtime if needed and
+   installs missing server packages. On Linux, install Node.js 22.13 or newer,
+   extract the tar.gz archive, and run `node start.js` in its folder.
+2. Open the setup page that Windows launches, or the one-time link shown in
+   the Linux terminal. Choose an admin password, package folders, and the LAN
+   address for your PS5. Package metadata and artwork are scanned
+   automatically; there is no need to enter every game by hand.
+3. On a fresh PS5 boot, start your jailbreak and ELF loader, keep the original
+   Store closed, and load the matching `NativeStore.elf`. Enter the server IP
+   and port in the PS5 keyboard. Wait for **Catalog ready**, then open Store.
 
-The client reads its server origin from `/data/kfcstore/server-origin.txt`.
-This build restores the Store search box and includes guarded injection
-timeouts. Install queue recovery uses a later read-only native status check
-only when the exact submitted package is observed; it never resends an
-uncertain install request.
+The browser admin page shows the server address, folder access, and scan
+status. Its Store layout editor lets you preview, arrange, and publish tabs,
+shelves, banners, and game selections. The native Store draws the final scene;
+the editor preview is an approximation of its spacing and animation.
 
-The client now shows console notifications while it checks ShellUI, loads the
-hook, waits for the catalog, and applies the layout. **Hook armed** means it is
-waiting for a fresh Store script; it does not mean the Store has changed.
-**Catalog ready** means the console helper validated the server response.
-**Store layout script applied** confirms that the Store script accepted the layout.
-In one timed firmware 13.20 run with an already settled ShellUI, the fast-start
-client reached **Hook armed** about 2.3 seconds after ELF execution began and
-**Catalog ready** about 6.7 seconds after it began. A newly started ShellUI
-keeps a longer safety wait. Layout application depends on when the Store runs
-a fresh script; these timings are observations from one console.
+To point the PS5 at another server, close Store and send the ELF a second time
+on the same boot. The keyboard stages the new address; reboot, load the ELF
+again, and open Store after **Catalog ready**. Existing manual origin files and
+legacy administrator tokens still work.
 
-The public source tree drops unused client files and obsolete backend layout
-code. Client setup and build instructions now live together in `client/README.md`;
-the client source exporter omits old notes from the C and C++ source folders.
-
-Status notifications distinguish a catalog that is still loading from a layout
-that was not applied. If the Store remains blank, close and reopen it once; a
-cached Store script may still require a reboot and one fresh ELF load before
-opening Store. **Already loaded on this boot** means a second send was a no-op,
-not a retry of the Store hook.
-
-The previous public backend and client were exercised together on one PS5
-running firmware 13.20: catalog browsing, native search, artwork, two queued
-base game installs, and navigation after both installs. On v0.1.5, the PS5
-showed the hook, catalog, and layout success notifications, and the Store
-artwork and tabs appeared. Failure notifications have not been exercised on a
-console. Other firmware versions remain unverified.
-
-Start with the [setup guide](https://github.com/Movinggun/ps5-native-kfc-store#get-started).
-The source archive contains the backend and built admin page. The client
-source remains in the repository; `NativeStore.elf` and its SHA-256 file are
-separate release assets.
-
-Verify `NativeStore.elf` against the `NativeStore.elf.sha256` release asset
-before loading it.
+The v0.2.0 backend setup and matching ELF were tested on one PS5 running
+firmware 13.20. A fresh setup scanned 46 packages in 30 games; the PS5 saved
+the server address from its keyboard without a separate OnionHEN load. The
+Store, Search, artwork, and navigation worked, and a 1.03 GB PS5 base game
+reached Installed. An earlier public build completed a two-game queue test.
+The change-server flow and other firmware versions remain unverified. Read the [setup guide](https://github.com/Movinggun/ps5-native-kfc-store#get-started)
+and [client guide](https://github.com/Movinggun/ps5-native-kfc-store/blob/main/client/README.md#quick-start)
+for the current checks and troubleshooting.

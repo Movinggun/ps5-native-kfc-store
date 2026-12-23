@@ -4,7 +4,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const sharp = require("sharp");
-const { syntheticProductId } = require("./store-ems-projection");
+const { packageEntriesFor } = require("./store-ems-projection");
 const { validateManifest, readCampaign, V2_SIZES } = require("./campaign-art");
 
 const MAX_SOURCE = 16 * 1024 * 1024;
@@ -14,13 +14,19 @@ const hash = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 function eligible(games) {
   const result = [];
   for (const game of games || []) {
-    const base = game?.base?.[0];
-    if (!base || !/^[a-f0-9]{24}$/.test(base.id) ||
+    // A game without a base PKG can still appear in a featured section.
+    // Give that game's first update the same composed art as a base game.
+    const pkg = game?.base?.[0] || game?.updates?.[0];
+    if (!pkg || !/^[a-f0-9]{24}$/.test(pkg.id) ||
         !["PS4", "PS5"].includes(game.platform) ||
         typeof game.title !== "string" || !game.title.trim()) continue;
-    result.push({ game, productId: syntheticProductId(base.id,
-      "package-product"), title: game.title,
-    addedAt: Date.parse(game.addedAt || "") || 0 });
+    const product = packageEntriesFor(game, game)
+      .find(entry => entry.packageId === pkg.id);
+    if (!product) continue;
+    // Match the Store's package title, but keep version text off the artwork.
+    result.push({ game, productId: product.productId, title: product.title,
+      displayTitle: game.title,
+      kind: product.kind, addedAt: Date.parse(game.addedAt || "") || 0 });
   }
   return result;
 }
@@ -37,10 +43,14 @@ function choose(games, previous, since = Infinity, prioritizedIds = []) {
   const rank = item => {
     if (priority.has(item.productId))
       return [0, priority.get(item.productId), item.title];
+    const kind = item.kind === "base" ? 0 : 1;
+    // Base games take the automatic slots first; an explicitly featured
+    // update can still move ahead of them through the priority list.
     if (previous && item.addedAt > since && !prior.has(item.productId))
-      return [1, -item.addedAt, item.title];
-    if (prior.has(item.productId)) return [2, prior.get(item.productId), item.title];
-    return [3, item.game.platform === "PS5" ? 0 : 1,
+      return [1, kind, 0, -item.addedAt, item.title];
+    if (prior.has(item.productId))
+      return [1, kind, 1, prior.get(item.productId), item.title];
+    return [1, kind, 2, item.game.platform === "PS5" ? 0 : 1,
       -item.addedAt, item.title];
   };
   candidates.sort((a, b) => {
@@ -205,7 +215,7 @@ function createAutoCampaignArt({ dir, origin, artDir, enrichedDir,
           entries.push(old);
           continue;
         }
-        const variants = await renderer({ title: item.title,
+        const variants = await renderer({ title: item.displayTitle,
           hero: item.source.hero, cover: item.source.cover,
           // A square logo cover loses its edges in the native portrait slot.
           // Put a bounded title over a full-bleed scene for arbitrary games.

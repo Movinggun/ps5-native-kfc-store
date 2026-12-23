@@ -56,6 +56,7 @@ export interface NativeStoreLayoutHistory {
 }
 
 export interface NativeStorePreviewSlide {
+  id: string;
   product: NativeStoreProduct;
   backgroundUrl: string;
   featureUrl: string;
@@ -71,7 +72,17 @@ export interface NativeStorePreviewMediaSlot {
   offsetX: number;
   offsetY: number;
   focusable: boolean;
+  group?: string | null;
   productId?: string;
+}
+
+export interface NativeStorePreviewTextSlot {
+  text: string;
+  width: number;
+  height: number;
+  offsetX: number;
+  offsetY: number;
+  group?: string | null;
 }
 
 export interface NativeStorePreviewTab {
@@ -84,8 +95,13 @@ export interface NativeStorePreviewTab {
     items: NativeStoreProduct[];
     type?: 'carousel' | 'banner' | 'shelf' | 'grid';
     slides?: NativeStorePreviewSlide[];
+    cardRows?: Array<Array<{ productId?: string | null; label: string;
+      url: string; offsetX: number; width: number }>>;
     mediaUrls?: string[];
     mediaSlots?: NativeStorePreviewMediaSlot[];
+    textSlots?: NativeStorePreviewTextSlot[];
+    canvasWidth?: number;
+    canvasHeight?: number;
   }>;
 }
 
@@ -177,6 +193,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 const json = (body: unknown) => JSON.stringify(body);
 export const api = {
+  adminLogin: (password: string) => request<{ token: string; expiresAt: string }>(
+    '/api/admin/login', { method: 'POST', body: json({ password }) }),
+  setupStatus: () => request<SetupStatus>('/api/admin/setup/status'),
   nativeStoreLayout: () => request<NativeStoreLayoutResponse>('/api/admin/native-store/layout'),
   nativeStoreLayoutHistory: () => request<NativeStoreLayoutHistory>('/api/admin/native-store/layout/history'),
   rollbackNativeStoreLayout: (nativeRevision: number, sourceRevision: number) =>
@@ -237,9 +256,21 @@ export interface ScanStatus {
   pending: number;
   skipped: number;
   errors: number;
+  unavailableRoots?: number;
+  unreadableDirectories?: number;
+  error?: string;
   catalogRevision: number;
   startedAt?: string | null;
   finishedAt?: string | null;
+}
+export interface SetupStatus {
+  publicOrigin: string;
+  directories: Array<{ id: string; path: string; readable: boolean;
+    pkgFilesHere?: number; message: string }>;
+  origin: { reachable: boolean; message: string };
+  scan: ScanStatus | null;
+  games: number;
+  packages: number;
 }
 export interface CatalogPackage {
   id: string;

@@ -1,12 +1,10 @@
 option(HOMEBREW_TAB_STORE_PUBLIC_BUILD
-  "Build the native Store without Home row hooks or credential submission" OFF)
-add_executable(HomebrewTabShell main.cpp query_rewrite.cpp)
+  "Build the native Store without Home row hooks or credential submission" ON)
 if(NOT HOMEBREW_TAB_STORE_PUBLIC_BUILD)
-  target_sources(HomebrewTabShell PRIVATE homebrew_catalog.cpp)
+  message(FATAL_ERROR "This source release supports only HOMEBREW_TAB_STORE_PUBLIC_BUILD=ON")
 endif()
-if(HOMEBREW_TAB_STORE_PUBLIC_BUILD)
-  target_compile_definitions(HomebrewTabShell PRIVATE HBT_STORE_PUBLIC_BUILD=1)
-endif()
+add_executable(HomebrewTabShell main.cpp query_rewrite.cpp)
+target_compile_definitions(HomebrewTabShell PRIVATE HBT_STORE_PUBLIC_BUILD=1)
 option(HOMEBREW_TAB_ENABLE_STORE_SESSION_PROBE
   "Build a read-only UID0 KFC app-session probe in the ShellUI worker" OFF)
 option(HOMEBREW_TAB_ENABLE_STORE_VISUAL_PROBE

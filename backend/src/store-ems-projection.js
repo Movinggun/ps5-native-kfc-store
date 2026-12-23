@@ -382,10 +382,5 @@ function projectCatalog(rawGames, {
   };
 }
 
-/** Backward-compatible single-game convenience wrapper. */
-function projectGame(raw, options = {}) {
-  return projectCatalog([raw], { ...options, entryMode: "games", offset: 0, limit: 1 });
-}
-
-module.exports = { sanitizeKfcGame, projectCatalog, projectGame,
+module.exports = { sanitizeKfcGame, projectCatalog,
   syntheticProductId };

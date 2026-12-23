@@ -119,6 +119,9 @@ extern "C" int sceNetCtlInit(void);
 
 #include <onion/detour.h>
 #include <onion/log.h>
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+#include <onion/notify.h>
+#endif
 #include <onion/proc.h>
 #include <onion/proc_dmap.h>
 #include <onion/proc_query.h>
@@ -151,6 +154,19 @@ int (*sceKernelMprotect)(void *, size_t, int) = nullptr;
 bool has_hv_bypass = false;
 
 namespace {
+
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+// ShellUI resolves the real sender at runtime. Never link a direct call to
+// sceKernelSendNotificationRequest: injected modules may expose that name as
+// pointer storage rather than executable code.
+onion_notify_send_fn g_store_notification_target = nullptr;
+
+int32_t store_notification_send(int32_t device, void *request, size_t size,
+                                int32_t blocking) {
+  const auto target = g_store_notification_target;
+  return target ? target(device, request, size, blocking) : -1;
+}
+#endif
 
 struct MonoDomain;
 struct MonoThread;
@@ -4885,7 +4901,7 @@ void keep_alive(bool allow_store_helper = false) {
 #if defined(HBT_STORE_FULL_VISUAL) && HBT_STORE_FULL_VISUAL
   const uint64_t helper_start_clock = allow_store_helper ? monotonic_ms() : 0;
   const uint64_t helper_start_due_ms = helper_start_clock ?
-      helper_start_clock + 15000 : 0;
+      helper_start_clock + 3000 : 0;
   bool helper_start_attempted = false;
   uint64_t last_account_refresh_ms = helper_start_clock;
   bool last_account_signed_in = false;
@@ -4900,6 +4916,13 @@ void keep_alive(bool allow_store_helper = false) {
   homebrew_tab::StorePeriodicResidentReader periodic_reader(periodic_io);
   uint64_t last_visual_refresh_ms = 0;
   uint64_t last_visual_report_ms = 0;
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+  bool notified_catalog_ready = false;
+  bool notified_catalog_unavailable = false;
+  bool notified_store_applied = false;
+  bool notified_store_unapplied = false;
+  uint64_t store_script_observed_ms = 0;
+#endif
   uint64_t last_queue_refresh_ms = 0;
   homebrew_tab::StoreResidentStatus last_helper_status;
 #if defined(HBT_STORE_LIVE_VISUAL_LOOPBACK) && HBT_STORE_LIVE_VISUAL_LOOPBACK
@@ -5236,7 +5259,7 @@ void keep_alive(bool allow_store_helper = false) {
     if (!helper_start_attempted && helper_start_due_ms && account_now &&
         account_now >= helper_start_due_ms) {
       // Start the embedded helper only after both mandatory detours and the
-      // marker are live. The delay lets the outer port-9021 load unwind.
+      // marker are live. The short delay lets the outer port-9021 load unwind.
       helper_start_attempted = true;
       last_helper_retry_ms = account_now;
       periodic_reader.advance_generation();
@@ -6271,6 +6294,41 @@ void keep_alive(bool allow_store_helper = false) {
     }
 #endif
     const uint64_t now = monotonic_ms();
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD && \
+    defined(HBT_STORE_FULL_VISUAL) && HBT_STORE_FULL_VISUAL
+    if (allow_store_helper && g_store_notification_target && now) {
+      // Keep toasts on this native worker, never inside the Store RunScript
+      // callback. A ready marker only means hooks committed; these signals
+      // describe later catalog and Store-script milestones separately.
+      if (!notified_catalog_ready && g_store_resident_projection_valid &&
+          g_store_visual_ready) {
+        onion_notify(0, "KFC Store: catalog ready (%u packages). Open or reopen Store.",
+                     g_store_resident_product_count);
+        notified_catalog_ready = true;
+      } else if (!notified_catalog_unavailable && !notified_catalog_ready &&
+                 helper_start_attempted && helper_start_due_ms &&
+                 now >= helper_start_due_ms &&
+                 now - helper_start_due_ms >= 30000) {
+        onion_notify(0, "KFC Store: still waiting for catalog. Check backend if it persists.");
+        notified_catalog_unavailable = true;
+      }
+      if (g_store_executor_ready.load(std::memory_order_acquire)) {
+        if (g_store_full_install_eval.load(std::memory_order_acquire) == 1) {
+          if (!notified_store_applied) {
+            onion_notify(0, "KFC Store: Store layout script applied.");
+            notified_store_applied = true;
+          }
+        } else if (!notified_store_unapplied) {
+          if (!store_script_observed_ms) store_script_observed_ms = now;
+          if (now >= store_script_observed_ms &&
+              now - store_script_observed_ms >= 5000) {
+            onion_notify(0, "KFC Store: layout not applied. Reopen Store after catalog is ready.");
+            notified_store_unapplied = true;
+          }
+        }
+      }
+    }
+#endif
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE
 #if defined(HBT_STORE_VISUAL_PROBE) && HBT_STORE_VISUAL_PROBE
     const uint64_t visual_started =
@@ -6494,6 +6552,17 @@ int main() {
   if (!resolve_mono(pid)) { status("mono_runtime_unavailable"); return 1; }
   const int kernel = get_module_handle(pid, "libkernel_sys.sprx");
   if (kernel > 0) (void)resolve(kernel, "sceKernelMprotect", sceKernelMprotect);
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+  onion_notify_send_fn notification_target = nullptr;
+  if (kernel > 0 &&
+      resolve(kernel, "sceKernelSendNotificationRequest",
+              notification_target)) {
+    g_store_notification_target = notification_target;
+    onion_notify_set_send(store_notification_send);
+  } else {
+    LOG_WARN("Store notifications unavailable: sender symbol missing");
+  }
+#endif
   uint64_t run = 0, query = 0;
   if (!resolve_methods(run, query)) { status("required_mono_shape_missing"); return 1; }
   uint8_t run_code[16] = {}, query_code[16] = {};

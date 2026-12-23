@@ -11,10 +11,12 @@
 
 extern "C" {
 #include "injector.h"
+#include <notify.h>
 }
 
 #include <cerrno>
 #include <cstdint>
+#include <ctime>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -43,6 +45,10 @@ constexpr const char *kLoadedPid = "/data/HomebrewTabRuntime/loaded.pid";
 constexpr const char *kAttemptPid = "/system_tmp/HomebrewTab/attempt.pid";
 constexpr const char *kInjectLock = "/system_tmp/HomebrewTab/inject.lock";
 constexpr const char *kDisabledFlag = "/data/HomebrewTab/disabled";
+
+void console_status(const char *message) {
+  notify_send("KFC Store: %s", message);
+}
 
 bool marker_matches(const char *path, pid_t pid, uint64_t generation) {
   int fd = open(path, O_RDONLY | O_NOFOLLOW);
@@ -117,10 +123,10 @@ bool wait_for_shellui_libraries(pid_t pid, uint64_t generation) {
   return false;
 }
 
-bool observe_stable_shellui(pid_t pid, uint64_t generation) {
+bool observe_stable_shellui(pid_t pid, uint64_t generation, int samples) {
   // A stable process and loaded runtime avoid racing normal ShellUI startup.
   // The module itself checks its Mono targets and rejects foreign hooks.
-  for (int attempt = 0; attempt < 40; ++attempt) {
+  for (int attempt = 0; attempt < samples; ++attempt) {
     if (!same_shell(pid, generation) ||
         get_module_handle(pid, "libmonosgen-2.0.sprx") <= 0)
       return false;
@@ -128,6 +134,28 @@ bool observe_stable_shellui(pid_t pid, uint64_t generation) {
   }
   return same_shell(pid, generation) &&
          get_module_handle(pid, "libmonosgen-2.0.sprx") > 0;
+}
+
+bool shellui_already_mature(pid_t pid, uint64_t generation) {
+  // The generation encodes the kernel's process start seconds in its high
+  // half. An already-running ShellUI has passed the startup window the ten
+  // second observation protects. Fall back to that observation if the clock
+  // or generation is unusual, and check both identity and Mono again before
+  // injection below.
+  const std::time_t now = std::time(nullptr);
+  const uint64_t started = generation >> 32;
+  if (now <= 0 || started == 0 ||
+      static_cast<uint64_t>(now) < started)
+    return false;
+  const uint64_t age = static_cast<uint64_t>(now) - started;
+  if (age < 30 || age > 24u * 60u * 60u)
+    return false;
+  const bool ready = same_shell(pid, generation) &&
+                     get_module_handle(pid, "libmonosgen-2.0.sprx") > 0;
+  if (ready)
+    LOG_INFO("SceShellUI already stable for %llu seconds",
+             static_cast<unsigned long long>(age));
+  return ready;
 }
 
 bool prepare_runtime_dir() {
@@ -223,16 +251,21 @@ int main() {
   struct stat disabled{};
   if (lstat(kDisabledFlag, &disabled) == 0) {
     LOG_INFO("HomebrewTab disabled by %s", kDisabledFlag);
+    console_status("Disabled by /data/HomebrewTab/disabled.");
     return 0;
   }
   if (errno != ENOENT) {
     LOG_ERROR("Could not inspect the HomebrewTab disable flag");
+    console_status("Cannot check the disable flag.");
     return 1;
   }
+
+  console_status("Checking ShellUI and firmware...");
 
   OrbisKernelSwVersion live_version{};
   if (sceKernelGetProsperoSystemSwVersion(&live_version) != 0) {
     LOG_ERROR("Could not read the live system firmware version");
+    console_status("Cannot read the firmware version.");
     return 1;
   }
   const uint32_t live_fw = live_version.version;
@@ -244,6 +277,7 @@ int main() {
               "kernel_data=%#lx allproc=%#lx", live_fw, sdk_fw,
               static_cast<unsigned long>(KERNEL_ADDRESS_DATA_BASE),
               static_cast<unsigned long>(KERNEL_ADDRESS_ALLPROC));
+    console_status("Firmware profile unsupported. Hook not loaded.");
     return 1;
   }
   LOG_INFO("Runtime firmware profile live=%#x sdk=%#x", live_fw, sdk_fw);
@@ -257,47 +291,58 @@ int main() {
           const_cast<unsigned char *>(homebrew_tab_shell_elf_start),
           shell_size) != 0) {
     LOG_ERROR("Embedded HomebrewTabShell ELF is invalid");
+    console_status("Embedded Store hook is invalid.");
     return 1;
   }
 
   const pid_t shell_pid = onion_find_pid("SceShellUI");
   if (shell_pid <= 1) {
     LOG_ERROR("SceShellUI was not found");
+    console_status("ShellUI was not found.");
     return 1;
   }
   const uint64_t generation = onion_proc_generation(shell_pid);
   if (generation == 0) {
     LOG_ERROR("Could not identify the SceShellUI process generation");
+    console_status("Cannot identify this ShellUI session.");
     return 1;
   }
   const int lock_fd = lock_injection();
   if (lock_fd < 0) {
     LOG_ERROR("Another HomebrewTab injection is active or state lock failed");
+    console_status("Another load is active or the lock failed.");
     return 1;
   }
   if (!prepare_runtime_dir()) {
     LOG_ERROR("Shared HomebrewTabRuntime directory is unavailable or unsafe");
+    console_status("Runtime folder is unavailable.");
     close(lock_fd);
     return 1;
   }
   if (marker_matches(kLoadedPid, shell_pid, generation)) {
     LOG_INFO("HomebrewTabShell is already loaded in pid=%d", shell_pid);
+    console_status("Already loaded on this boot. Waiting for Store.");
     close(lock_fd);
     return 0;
   }
   if (!wait_for_shellui_libraries(shell_pid, generation)) {
     LOG_ERROR("SceShellUI pid=%d did not reach the library readiness gate",
               shell_pid);
+    console_status("ShellUI libraries were not ready.");
     close(lock_fd);
     return 1;
   }
-  if (!observe_stable_shellui(shell_pid, generation)) {
-    LOG_ERROR("SceShellUI pid=%d was not stable for 10 seconds", shell_pid);
+  const bool mature_shell = shellui_already_mature(shell_pid, generation);
+  if (!observe_stable_shellui(shell_pid, generation,
+                              mature_shell ? 4 : 40)) {
+    LOG_ERROR("SceShellUI pid=%d failed the stability gate", shell_pid);
+    console_status("ShellUI changed during startup.");
     close(lock_fd);
     return 1;
   }
   if (!same_shell(shell_pid, generation)) {
     LOG_ERROR("SceShellUI changed while waiting; injection skipped");
+    console_status("ShellUI restarted; load skipped.");
     close(lock_fd);
     return 1;
   }
@@ -305,17 +350,20 @@ int main() {
   // marker. Do not risk injecting a second copy into the same process.
   if (marker_matches(kAttemptPid, shell_pid, generation)) {
     LOG_ERROR("Previous injection is unconfirmed for this ShellUI generation");
+    console_status("Earlier load is unconfirmed. Reboot before retrying.");
     close(lock_fd);
     return 1;
   }
   if (!write_attempt_marker(shell_pid, generation)) {
     LOG_ERROR("Could not persist the injection attempt marker");
+    console_status("Cannot save load state; hook not loaded.");
     close(lock_fd);
     return 1;
   }
 
   LOG_INFO("Injecting HomebrewTabShell (%zu bytes) into SceShellUI pid=%d",
            shell_size, shell_pid);
+  console_status("Loading hook into ShellUI...");
   // Keep OnionHEN's attach/stager checkpoints visible while the target is
   // stopped. The normal INFO level is restored as soon as injection returns.
   const onion_log_level previous_log_level = onion_log_get_level();
@@ -325,6 +373,7 @@ int main() {
   onion_log_set_level(previous_log_level);
   if (!injected) {
     LOG_ERROR("HomebrewTabShell injection failed");
+    console_status("Hook injection failed. Reboot before retrying.");
     close(lock_fd);
     return 1;
   }
@@ -334,17 +383,20 @@ int main() {
   for (int attempt = 0; attempt < 40; ++attempt) {
     if (!same_shell(shell_pid, generation)) {
       LOG_ERROR("SceShellUI restarted before HomebrewTabShell became ready");
+      console_status("ShellUI restarted before the hook was ready.");
       close(lock_fd);
       return 1;
     }
     if (marker_matches(kLoadedPid, shell_pid, generation)) {
       LOG_INFO("HomebrewTabShell ready in SceShellUI pid=%d", shell_pid);
+      console_status("Hook armed. Waiting for catalog and Store.");
       close(lock_fd);
       return 0;
     }
     usleep(250000);
   }
   LOG_ERROR("HomebrewTabShell did not report ready within 10 seconds");
+  console_status("Hook did not confirm ready. Reboot before retrying.");
   close(lock_fd);
   return 1;
 }

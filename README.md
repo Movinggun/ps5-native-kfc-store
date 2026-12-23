@@ -12,10 +12,19 @@ console firmware are included or distributed. Supply only content you are
 authorized to use.** The screenshots below are captures of the interface and
 contain illustrative cover art; they are not media supplied for hosting.
 
-This is a **v0.1.4 preview**. The public backend and corrected client have
-been tested together on one PS5 running firmware **13.20**. Two queued base
-game installs completed, and Store navigation remained responsive. Other
-firmware versions remain unverified.
+This is a **v0.1.5 preview**. The public backend and client were tested
+together on one PS5 running firmware **13.20**. Two queued base game installs
+completed on the previous build, and Store navigation remained responsive. On
+v0.1.5, the hook, catalog, and layout notifications appeared and the Store
+artwork and tabs loaded. Other firmware versions remain unverified.
+
+In one timed firmware 13.20 run with ShellUI already settled, the fast-start
+client reached **Hook armed** about 2.3 seconds after ELF execution began and
+**Catalog ready** about 6.7 seconds after it began. A newly started ShellUI
+keeps a longer safety wait before injection. **Store layout script applied**
+appears after the original Store runs a fresh script, so its timing also
+depends on when you open the Store. These measurements are from one console,
+not a startup-time guarantee.
 
 Youtube Demo: https://www.youtube.com/watch?v=fvehGI8kflM
 
@@ -58,10 +67,14 @@ Youtube Demo: https://www.youtube.com/watch?v=fvehGI8kflM
    `/data/kfcstore/server-origin.txt` on the PS5. Load `NativeStore.elf` from
    a matching release; alternatively build the
    [client source](client/README.md) and load that ELF. The compiled ELF is a
-   separate release asset, never part of the backend source archive. Wait
-   about 20–30 seconds for the console helper to fetch the catalog before
-   opening the original PlayStation Store. If it was opened sooner and shows
-   empty cards, return Home and reopen it on the same boot.
+   separate release asset, never part of the backend source archive. Wait for
+   the **catalog ready** notification before opening the original PlayStation
+   Store. The **hook armed** notification means the payload is waiting; it
+   does not mean the Store has loaded your catalog. **Store layout script applied**
+   confirms that the Store script received the layout. If the Store stays
+   blank, close and reopen it once. If it remains blank, reboot, load the
+   payload once before opening Store, and wait for those notifications. Sending
+   the ELF again on the same boot does not reinstall the hook.
 
 The [backend guide](backend/README.md) explains folder scanning,
 configuration, console access, and administrator controls. The

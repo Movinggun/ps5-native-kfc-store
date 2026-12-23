@@ -204,62 +204,6 @@ function reconcileV1LayoutToCatalog(input, availableIds) {
     missingProductIds: [...missing] };
 }
 
-function createNativeStoreLayout(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS native_store_layout (
-    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
-    value_json TEXT NOT NULL, updated_at INTEGER NOT NULL
-  )`);
-  db.exec(`CREATE TABLE IF NOT EXISTS native_store_layout_history (
-    revision INTEGER PRIMARY KEY, value_json TEXT NOT NULL,
-    updated_at INTEGER
-  )`);
-  function read() {
-    const row = db.prepare("SELECT revision,value_json,updated_at FROM native_store_layout WHERE id=1").get();
-    return row ? { revision: row.revision, updatedAt: row.updated_at,
-      layout: validateLayout(JSON.parse(row.value_json)) } :
-      { revision: 0, updatedAt: null, layout: defaultLayout() };
-  }
-  function write(expectedRevision, input, availableIds) {
-    if (!Number.isInteger(expectedRevision) || expectedRevision < 0)
-      throw problem("A valid layout revision is required");
-    const layout = validateLayout(input, availableIds);
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const current = db.prepare(`SELECT revision,value_json,updated_at
-        FROM native_store_layout WHERE id=1`).get();
-      const revision = current?.revision || 0;
-      if (expectedRevision !== revision) throw problem("Native Store layout changed; reload before saving", 409);
-      // Preserve the prior published layout in the same transaction as the
-      // revisioned write. Failed writes leave both current and history intact.
-      db.prepare(`INSERT OR IGNORE INTO native_store_layout_history
-        (revision,value_json,updated_at) VALUES(?,?,?)`).run(revision,
-        current?.value_json || JSON.stringify(defaultLayout()),
-        current?.updated_at || null);
-      const next = revision + 1;
-      const updatedAt = Date.now();
-      db.prepare(`INSERT INTO native_store_layout(id,revision,value_json,updated_at)
-        VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,
-        value_json=excluded.value_json,updated_at=excluded.updated_at`)
-        .run(next, JSON.stringify(layout), updatedAt);
-      db.exec("COMMIT");
-      return { revision: next, updatedAt, layout };
-    } catch (error) { db.exec("ROLLBACK"); throw error; }
-  }
-  function history() {
-    return db.prepare(`SELECT revision,updated_at AS updatedAt
-      FROM native_store_layout_history ORDER BY revision DESC LIMIT 20`).all();
-  }
-  function previous(sourceRevision, availableIds) {
-    if (!Number.isInteger(sourceRevision) || sourceRevision < 0)
-      throw problem("A previous layout revision is required");
-    const row = db.prepare(`SELECT value_json FROM native_store_layout_history
-      WHERE revision=?`).get(sourceRevision);
-    if (!row) throw problem("Previous layout revision not found", 404);
-    return validateLayout(JSON.parse(row.value_json), availableIds);
-  }
-  return { read, write, history, previous };
-}
-
 function productsForEditor(storeSafe) {
   const seen = new Set();
   return storeSafe.categoryPages.flatMap(page => page.products).filter(product => {
@@ -335,5 +279,5 @@ function previewLayout(layout, products) {
 }
 
 module.exports = { TAB_SLOTS, PREVIEW_SHELVES, defaultLayout, validateLayout,
-  createNativeStoreLayout, reconcileSectionProducts, reconcileV1LayoutToCatalog,
+  reconcileSectionProducts, reconcileV1LayoutToCatalog,
   productsForEditor, previewLayout };

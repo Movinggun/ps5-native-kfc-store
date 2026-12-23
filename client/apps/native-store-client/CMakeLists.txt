@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.20)
 project(HomebrewTab C CXX ASM)
 option(HOMEBREW_TAB_STORE_PUBLIC_BUILD
   "Build only the native Store launcher and ShellUI component" ON)
+if(NOT HOMEBREW_TAB_STORE_PUBLIC_BUILD)
+  message(FATAL_ERROR "This source release supports only HOMEBREW_TAB_STORE_PUBLIC_BUILD=ON")
+endif()
 
 # The linked PS5 system libraries resolve by their platform names. Do not
 # embed host build paths as an ELF RUNPATH in either payload.
@@ -103,59 +106,8 @@ target_link_libraries(HomebrewTab PRIVATE
 # The public release must say which remote-injection operation stalled before
 # the loader times out. These link-time observers leave OnionHEN's pinned
 # injector untouched and only affect this launcher, never the ShellUI module.
-if(HOMEBREW_TAB_STORE_PUBLIC_BUILD)
-  target_sources(HomebrewTab PRIVATE source/launcher/injection_trace.c)
-  foreach(_trace_symbol IN ITEMS inject_elf pt_attach elfldr_load pt_mmap
-      pt_copyin pt_mprotect pt_msync pt_call2 pt_detach waitpid)
-    target_link_options(HomebrewTab PRIVATE "LINKER:--wrap=${_trace_symbol}")
-  endforeach()
-endif()
-
-# Standalone diagnostic executables are absent from the public Store profile.
-if(NOT HOMEBREW_TAB_STORE_PUBLIC_BUILD)
-# Independent, read-only diagnostic for the OnionHEN ready-marker gate. It
-# never links the injector or embeds HomebrewTabShell.
-add_executable(HomebrewTabReadyDiag source/diagnostics/ready_diag.cpp)
-onion_configure_executable(HomebrewTabReadyDiag CXX_STANDARD 20
-  OUTPUT_NAME "HomebrewTabReadyDiag.elf")
-target_link_libraries(HomebrewTabReadyDiag PRIVATE
-  onion_proc
-  onion_platform
-  kernel_sys)
-
-# Read-only probe for the launcher's /data versus ShellUI /user/data view.
-add_executable(HomebrewTabRuntimeDiag source/diagnostics/runtime_dir_diag.cpp)
-onion_configure_executable(HomebrewTabRuntimeDiag CXX_STANDARD 20
-  OUTPUT_NAME "HomebrewTabRuntimeDiag.elf")
-target_link_libraries(HomebrewTabRuntimeDiag PRIVATE
-  kernel_sys)
-
-# Read only the passive ShellUI query probe, without loading or injecting it.
-add_executable(HomebrewTabQueryProbeDiag source/diagnostics/query_probe_diag.cpp)
-onion_configure_executable(HomebrewTabQueryProbeDiag CXX_STANDARD 20
-  OUTPUT_NAME "HomebrewTabQueryProbeDiag.elf")
-target_link_libraries(HomebrewTabQueryProbeDiag PRIVATE
-  onion_platform
-  kernel_sys)
-
-# Inspect only the first 64 bytes of two allowlisted RNPS bundles.
-add_executable(HomebrewTabBundleHeaderDiag
-  source/diagnostics/rnps_bundle_header_diag.cpp)
-onion_configure_executable(HomebrewTabBundleHeaderDiag CXX_STANDARD 20
-  OUTPUT_NAME "HomebrewTabBundleHeaderDiag.elf")
-target_link_libraries(HomebrewTabBundleHeaderDiag PRIVATE
-  kernel_sys)
-
-# Read-only loopback query for the app-launched KFC resident helper. This ELF
-# neither embeds nor injects HomebrewTabShell, and it cannot submit an install.
-add_executable(HomebrewTabResidentStatusDiag
-  source/diagnostics/store_resident_status_diag.cpp)
-onion_configure_executable(HomebrewTabResidentStatusDiag CXX_STANDARD 20
-  OUTPUT_NAME "HomebrewTabResidentStatusDiag.elf")
-target_link_libraries(HomebrewTabResidentStatusDiag PRIVATE
-  StoreResidentClient SceNetCtl kernel_sys
-  "${CMAKE_CURRENT_SOURCE_DIR}/../../toolchains/ps5-payload-sdk/target/lib/crt1.o")
-target_link_options(HomebrewTabResidentStatusDiag PRIVATE -nostartfiles)
-
-add_subdirectory(source/diagnostics/mono_dispatch)
-endif()
+target_sources(HomebrewTab PRIVATE source/launcher/injection_trace.c)
+foreach(_trace_symbol IN ITEMS inject_elf pt_attach elfldr_load pt_mmap
+    pt_copyin pt_mprotect pt_msync pt_call2 pt_detach waitpid)
+  target_link_options(HomebrewTab PRIVATE "LINKER:--wrap=${_trace_symbol}")
+endforeach()

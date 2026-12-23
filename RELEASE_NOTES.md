@@ -1,4 +1,4 @@
-# v0.1.4 preview
+# v0.1.5 preview
 
 This release contains the self-hosted native Store backend source, the PS5
 client source in the repository, and a separate `NativeStore.elf` release
@@ -32,15 +32,38 @@ timeouts. Install queue recovery uses a later read-only native status check
 only when the exact submitted package is observed; it never resends an
 uncertain install request.
 
-The public backend and corrected client have been exercised together on one
-PS5 running firmware 13.20: catalog browsing, native search, artwork, two
-queued base game installs, and navigation after both installs. Other firmware
-versions remain unverified.
+The client now shows console notifications while it checks ShellUI, loads the
+hook, waits for the catalog, and applies the layout. **Hook armed** means it is
+waiting for a fresh Store script; it does not mean the Store has changed.
+**Catalog ready** means the console helper validated the server response.
+**Store layout script applied** confirms that the Store script accepted the layout.
+In one timed firmware 13.20 run with an already settled ShellUI, the fast-start
+client reached **Hook armed** about 2.3 seconds after ELF execution began and
+**Catalog ready** about 6.7 seconds after it began. A newly started ShellUI
+keeps a longer safety wait. Layout application depends on when the Store runs
+a fresh script; these timings are observations from one console.
+
+The public source tree drops unused client files and obsolete backend layout
+code. Client setup and build instructions now live together in `client/README.md`;
+the client source exporter omits old notes from the C and C++ source folders.
+
+Status notifications distinguish a catalog that is still loading from a layout
+that was not applied. If the Store remains blank, close and reopen it once; a
+cached Store script may still require a reboot and one fresh ELF load before
+opening Store. **Already loaded on this boot** means a second send was a no-op,
+not a retry of the Store hook.
+
+The previous public backend and client were exercised together on one PS5
+running firmware 13.20: catalog browsing, native search, artwork, two queued
+base game installs, and navigation after both installs. On v0.1.5, the PS5
+showed the hook, catalog, and layout success notifications, and the Store
+artwork and tabs appeared. Failure notifications have not been exercised on a
+console. Other firmware versions remain unverified.
 
 Start with the [setup guide](https://github.com/Movinggun/ps5-native-kfc-store#get-started).
 The source archive contains the backend and built admin page. The client
 source remains in the repository; `NativeStore.elf` and its SHA-256 file are
 separate release assets.
 
-`NativeStore.elf` SHA-256:
-`b14d48a29811d6c07f1c59ac0d1c48f3f857b576f2d9894c94373a0cf340bdc1`
+Verify `NativeStore.elf` against the `NativeStore.elf.sha256` release asset
+before loading it.

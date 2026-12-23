@@ -324,20 +324,6 @@ function compileDraftToNativeV1(input, currentV1, availableIds) {
   return validateLayout({ version: 1, tabs, sections }, availableIds);
 }
 
-function nativeCompatibility(input, currentV1, availableIds) {
-  try {
-    compileDraftToNativeV1(input, currentV1, availableIds);
-    const stockIds = new Set(defaultLayout().tabs.map(tab =>
-      tab.id.toLowerCase()));
-    const replacement = input.tabs.some(tab => !stockIds.has(tab.id));
-    return { supported: true, reason: replacement ?
-      "New tabs replace released stock tab slots within the console's five tabs and 35 sections." :
-      "Fits the current console's five tabs and 35 section slots." };
-  } catch (error) {
-    return { supported: false, reason: error.message };
-  }
-}
-
 function previewDraft(layout, products) {
   const byId = new Map(products.map(product => [product.id, product]));
   return layout.tabs.filter(tab => tab.visible).map(tab => ({
@@ -365,104 +351,5 @@ function previewDraft(layout, products) {
   }));
 }
 
-function createNativeStoreV2Draft(db, initialV1) {
-  db.exec(`CREATE TABLE IF NOT EXISTS native_store_layout_v2_draft (
-    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
-    value_json TEXT NOT NULL, updated_at INTEGER NOT NULL
-  )`);
-  function read() {
-    const row = db.prepare(`SELECT revision,value_json,updated_at
-      FROM native_store_layout_v2_draft WHERE id=1`).get();
-    return row ? { revision: row.revision, updatedAt: row.updated_at,
-      layout: validateDraft(JSON.parse(row.value_json)) } :
-      { revision: 0, updatedAt: null, layout: seedDraft(initialV1()) };
-  }
-  function write(expectedRevision, input, availableIds) {
-    if (!Number.isInteger(expectedRevision) || expectedRevision < 0)
-      throw problem("A valid v2 draft revision is required");
-    const layout = validateDraft(input, availableIds);
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const current = db.prepare(`SELECT revision FROM native_store_layout_v2_draft
-        WHERE id=1`).get();
-      const revision = current?.revision || 0;
-      if (expectedRevision !== revision)
-        throw problem("V2 draft changed; reload before saving", 409);
-      const next = revision + 1;
-      const updatedAt = Date.now();
-      db.prepare(`INSERT INTO native_store_layout_v2_draft
-        (id,revision,value_json,updated_at) VALUES(1,?,?,?)
-        ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,
-        value_json=excluded.value_json,updated_at=excluded.updated_at`)
-        .run(next, JSON.stringify(layout), updatedAt);
-      db.exec("COMMIT");
-      return { revision: next, updatedAt, layout };
-    } catch (error) { db.exec("ROLLBACK"); throw error; }
-  }
-  return { read, write };
-}
-
-// Published v2 layouts are independent of the stock-slot v1 projection.
-// A v2-capable helper must opt in explicitly; existing helpers still receive
-// only the validated v1 layout. Revision zero follows the current v1 layout
-// until the first v2 publication, then becomes a recoverable history entry.
-function createNativeStoreV2Active(db, initialV1) {
-  db.exec(`CREATE TABLE IF NOT EXISTS native_store_layout_v2_active (
-    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
-    value_json TEXT NOT NULL, updated_at INTEGER NOT NULL
-  )`);
-  db.exec(`CREATE TABLE IF NOT EXISTS native_store_layout_v2_history (
-    revision INTEGER PRIMARY KEY, value_json TEXT NOT NULL,
-    updated_at INTEGER
-  )`);
-  function read() {
-    const row = db.prepare(`SELECT revision,value_json,updated_at
-      FROM native_store_layout_v2_active WHERE id=1`).get();
-    return row ? { revision: row.revision, updatedAt: row.updated_at,
-      layout: validateDraft(JSON.parse(row.value_json)) } :
-      { revision: 0, updatedAt: null, layout: seedDraft(initialV1()) };
-  }
-  function write(expectedRevision, input, availableIds) {
-    if (!Number.isInteger(expectedRevision) || expectedRevision < 0)
-      throw problem("A valid v2 active revision is required");
-    const layout = validateDraft(input, availableIds);
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const current = db.prepare(`SELECT revision,value_json,updated_at
-        FROM native_store_layout_v2_active WHERE id=1`).get();
-      const revision = current?.revision || 0;
-      if (expectedRevision !== revision)
-        throw problem("Active v2 layout changed; reload before publishing", 409);
-      db.prepare(`INSERT OR IGNORE INTO native_store_layout_v2_history
-        (revision,value_json,updated_at) VALUES(?,?,?)`).run(revision,
-        current?.value_json || JSON.stringify(seedDraft(initialV1())),
-        current?.updated_at || null);
-      const next = revision + 1;
-      const updatedAt = Date.now();
-      db.prepare(`INSERT INTO native_store_layout_v2_active
-        (id,revision,value_json,updated_at) VALUES(1,?,?,?)
-        ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,
-        value_json=excluded.value_json,updated_at=excluded.updated_at`)
-        .run(next, JSON.stringify(layout), updatedAt);
-      db.exec("COMMIT");
-      return { revision: next, updatedAt, layout };
-    } catch (error) { db.exec("ROLLBACK"); throw error; }
-  }
-  function history() {
-    return db.prepare(`SELECT revision,updated_at AS updatedAt
-      FROM native_store_layout_v2_history ORDER BY revision DESC LIMIT 20`).all();
-  }
-  function previous(sourceRevision, availableIds) {
-    if (!Number.isInteger(sourceRevision) || sourceRevision < 0)
-      throw problem("A previous v2 layout revision is required");
-    const row = db.prepare(`SELECT value_json FROM native_store_layout_v2_history
-      WHERE revision=?`).get(sourceRevision);
-    if (!row) throw problem("Previous v2 layout revision not found", 404);
-    return validateDraft(JSON.parse(row.value_json), availableIds);
-  }
-  return { read, write, history, previous };
-}
-
 module.exports = { validateDraft, reconcileLayoutToCatalog, seedDraft, previewDraft,
-  compileDraftToNativeV1, nativeCompatibility, createNativeStoreV2Draft,
-  createNativeStoreV2Active };
+  compileDraftToNativeV1 };

@@ -13,8 +13,12 @@ authorized to use.** The screenshots below are captures of the interface and
 contain illustrative cover art; they are not media supplied for hosting.
 
 This is a **v0.1.3 preview**. The client has been observed on firmware
-**13.20** only. The new public backend and client have not yet been tested
-together on a console, and other firmware versions are unverified.
+**13.20** only; other firmware versions are unverified.
+
+**Live test warning (23 December 2026):** The v0.1.3 release ELF stopped
+ShellUI responding during injection on a test console. A reboot restored it.
+The public backend passed host checks, but this ELF has not passed a console
+test. Please wait for a corrected release before loading it.
 
 Youtube Demo: https://www.youtube.com/watch?v=fvehGI8kflM
 

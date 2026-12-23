@@ -1,9 +1,13 @@
 config.json
 catalog.json
 data/
+admin-password.json
 media/
 metadata/
 node_modules/
+.runtime/
 /test/
+/tests/
+/scripts/smoke-setup.js
 *.log
 *.pkg

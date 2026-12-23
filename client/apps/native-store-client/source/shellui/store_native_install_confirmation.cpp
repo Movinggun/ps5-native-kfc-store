@@ -216,7 +216,8 @@ int scePadClose(int);
 #endif
 
 StoreNativePadCrossEvidence::StoreNativePadCrossEvidence() {
-#if defined(HBT_STORE_PS5_PAD_EDGE) && HBT_STORE_PS5_PAD_EDGE
+#if defined(HBT_STORE_PS5_PAD_EDGE) && HBT_STORE_PS5_PAD_EDGE && \
+    (!defined(HBT_STORE_DIAG_SKIP_PAD) || !HBT_STORE_DIAG_SKIP_PAD)
   started_ = pthread_create(&thread_, nullptr, &thread_entry, this) == 0;
 #endif
 }

@@ -1,8 +1,9 @@
 "use strict";
 
-// The editor projects the same stock Store slots as the console. This file
-// contains no captured Store response: native-store-stock-shape.json has only component
-// geometry, focus flags, and carousel group membership.
+// The editor projects a bundled stock Store slot shape. A different console
+// Store template can have different card counts or traversal order. This file
+// contains no captured Store response: native-store-stock-shape.json has only
+// component geometry, focus flags, and carousel group membership.
 const stockShape = require("./native-store-stock-shape.json");
 const overlay = require("./native-store-overlay-planner");
 const { previewLayout } = require("./native-store-layout");
@@ -100,7 +101,31 @@ function previewNativeLayout(layout, storeSafe, products, origin) {
           productId: product?.id || null });
       }
     }
-    shape.children.forEach(visit);
+    const cardRows = [];
+    for (const child of shape.children) {
+      const firstMedia = mediaSlots.length;
+      const firstText = textSlots.length;
+      visit(child);
+      // A stock view can contain several alternate horizontal rows at the
+      // same coordinates. Keep their child boundaries for the browser preview;
+      // flattening all of them paints unrelated cards over one another.
+      const rowMedia = mediaSlots.slice(firstMedia).filter(slot =>
+        slot.focusable && slot.url);
+      const rowText = textSlots.slice(firstText);
+      if (rowMedia.length < 2) continue;
+      const cards = rowMedia.map(slot => {
+        const label = rowText.find(text =>
+          text.offsetX >= slot.offsetX &&
+          text.offsetX + text.width <= slot.offsetX + slot.width &&
+          text.offsetY >= slot.offsetY &&
+          text.offsetY + text.height <= slot.offsetY + slot.height);
+        return { productId: slot.productId,
+          label: label?.text || productsById.get(slot.productId)?.name || "",
+          url: slot.url, offsetX: slot.offsetX, width: slot.width };
+      });
+      if (cards.every(card => card.label))
+        cardRows.push(cards.sort((left, right) => left.offsetX - right.offsetX));
+    }
     if (mediaIndex !== resolved.media.length ||
         textIndex !== resolved.texts.length ||
         categoryIndex !== resolved.categories.length)
@@ -137,7 +162,7 @@ function previewNativeLayout(layout, storeSafe, products, origin) {
     const type = slides.length ? "carousel" :
       categorySlots.some(slot => slot.type === "grid") ? "grid" :
       categorySlots.length ? "shelf" : "banner";
-    return { ...section, type, featured, items, slides,
+    return { ...section, type, featured, items, slides, cardRows,
       initialSlideIndex: 0,
       mediaUrls: mediaSlots.map(slot => slot.url),
       mediaSlots, textSlots, categorySlots,

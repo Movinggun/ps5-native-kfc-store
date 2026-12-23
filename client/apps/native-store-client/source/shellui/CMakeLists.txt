@@ -3,8 +3,12 @@ option(HOMEBREW_TAB_STORE_PUBLIC_BUILD
 if(NOT HOMEBREW_TAB_STORE_PUBLIC_BUILD)
   message(FATAL_ERROR "This source release supports only HOMEBREW_TAB_STORE_PUBLIC_BUILD=ON")
 endif()
-add_executable(HomebrewTabShell main.cpp query_rewrite.cpp)
+add_executable(HomebrewTabShell main.cpp)
 target_compile_definitions(HomebrewTabShell PRIVATE HBT_STORE_PUBLIC_BUILD=1)
+option(HOMEBREW_TAB_STARTUP_TRACE
+  "Record fixed startup stages in ShellUI status.txt for diagnostic builds" OFF)
+option(HOMEBREW_TAB_DIAG_SKIP_PAD
+  "Diagnostic only: keep the physical install gate closed without starting the pad poller" OFF)
 option(HOMEBREW_TAB_ENABLE_STORE_SESSION_PROBE
   "Build a read-only UID0 KFC app-session probe in the ShellUI worker" OFF)
 option(HOMEBREW_TAB_ENABLE_STORE_VISUAL_PROBE
@@ -24,21 +28,13 @@ set(HOMEBREW_TAB_STORE_COMMON_DIALOG_STUB "" CACHE FILEPATH
 option(HOMEBREW_TAB_ENABLE_STORE_VISUAL_ONLY_BGS
   "Allow exact-loader-shape, visual-only BGS/Catalog overlays" OFF)
 option(HOMEBREW_TAB_ENABLE_STORE_FULL_VISUAL
-  "Build a complete original-Store visual catalog candidate, without install actions" OFF)
-option(HOMEBREW_TAB_ENABLE_STORE_LIVE_VISUAL_LOOPBACK
-  "Opt in to the read-only live Store projection loopback and Store JS poll" OFF)
+  "Build the complete original-Store visual catalog" OFF)
 option(HOMEBREW_TAB_ENABLE_STORE_SEARCH_BACK
   "Opt in to verified Store Search-results Back handling" OFF)
 option(HOMEBREW_TAB_ENABLE_STORE_TARGET_RETRY
   "Retry transient Store hook protection lookups, with strict target checks" OFF)
-option(HOMEBREW_TAB_ENABLE_STORE_SEARCH_PROBE
-  "Capture read-only native Search request and response shapes" OFF)
-option(HOMEBREW_TAB_ENABLE_STORE_SYSTEM_OPENURL_PROBE
-  "Observe Store system EMS navigation through shared native OpenURL; read-only" OFF)
-option(HOMEBREW_TAB_ENABLE_STORE_SYSTEM_NAVIGATION_SHAPE_PROBE
-  "Inspect the Store system Navigator ref shape; read-only, count-only" OFF)
 option(HOMEBREW_TAB_ENABLE_STORE_INSTALL_EXPERIMENT
-  "Compile the fail-closed Store install bridge; no active-HBC provider is wired" OFF)
+  "Compile the Store install bridge" OFF)
 option(HOMEBREW_TAB_ENABLE_STORE_DIRECT_INSTALL_LIVE
   "Enable the Store-native direct install worker with a separately pinned helper" OFF)
 option(HOMEBREW_TAB_BUILD_STORE_DIRECT_INSTALL_CANDIDATE
@@ -51,8 +47,6 @@ option(HOMEBREW_TAB_ENABLE_STORE_NATIVE_LOGIN_ACTION
   "Allow nonce-bound Store Sign in action to open native IME without worker EvalScript" OFF)
 option(HOMEBREW_TAB_ENABLE_STORE_NATIVE_SEARCH_MAILBOX
   "Deliver native Search text through an on-demand loopback mailbox" OFF)
-option(HOMEBREW_TAB_ENABLE_STORE_WORKER_EVAL_UNSAFE
-  "Experimental Store EvalScript from a native worker; may crash ShellUI" OFF)
 if(HOMEBREW_TAB_ENABLE_STORE_NATIVE_LOGIN_ACTION AND
    NOT HOMEBREW_TAB_ENABLE_STORE_NATIVE_LOGIN)
   message(FATAL_ERROR "Native Store login action requires the login adapter")
@@ -61,18 +55,8 @@ if(HOMEBREW_TAB_ENABLE_STORE_NATIVE_SEARCH_MAILBOX AND
    NOT HOMEBREW_TAB_ENABLE_STORE_NATIVE_LOGIN)
   message(FATAL_ERROR "Native Search mailbox requires the native IME adapter")
 endif()
-option(HOMEBREW_TAB_ENABLE_STORE_NATIVE_FOCUS_PROBE
-  "Sample read-only PS5 focused app status; never authorize installs" OFF)
 option(HOMEBREW_TAB_ENABLE_STORE_NATIVE_SCENE_PROBE
-  "Sample read-only managed foreground scene in five operator-labeled phases" OFF)
-if(HOMEBREW_TAB_ENABLE_STORE_NATIVE_FOCUS_PROBE AND
-   NOT HOMEBREW_TAB_ENABLE_STORE_SESSION_PROBE)
-  message(FATAL_ERROR "Native focus probe requires the Store session probe")
-endif()
-if(HOMEBREW_TAB_ENABLE_STORE_NATIVE_SCENE_PROBE AND
-   NOT HOMEBREW_TAB_ENABLE_STORE_NATIVE_FOCUS_PROBE)
-  message(FATAL_ERROR "Native scene probe requires the five-phase focus probe")
-endif()
+  "Classify exact Store foreground scenes for install authorization" OFF)
 if(HOMEBREW_TAB_ENABLE_STORE_NATIVE_LOGIN AND
    NOT HOMEBREW_TAB_ENABLE_STORE_FULL_VISUAL)
   message(FATAL_ERROR "Native Store sign-in requires the full visual build")
@@ -89,21 +73,9 @@ if(HOMEBREW_TAB_ENABLE_STORE_DIRECT_INSTALL_LIVE AND
     NOT HOMEBREW_TAB_STORE_RESIDENT_HELPER_DIGEST_HEADER))
   message(FATAL_ERROR "Live direct install requires the install experiment, native scene probe, native login, and candidate helper ELF/digest overrides")
 endif()
-if(HOMEBREW_TAB_ENABLE_STORE_SYSTEM_OPENURL_PROBE AND
-   NOT HOMEBREW_TAB_ENABLE_STORE_FULL_VISUAL)
-  message(FATAL_ERROR "Store system OpenURL probe requires the full visual build")
-endif()
-if(HOMEBREW_TAB_ENABLE_STORE_SYSTEM_NAVIGATION_SHAPE_PROBE AND
-   NOT HOMEBREW_TAB_ENABLE_STORE_FULL_VISUAL)
-  message(FATAL_ERROR "Store system navigation shape probe requires the full visual build")
-endif()
 if(HOMEBREW_TAB_ENABLE_STORE_FULL_VISUAL AND
    NOT HOMEBREW_TAB_ENABLE_STORE_VISUAL_ONLY_BGS)
   message(FATAL_ERROR "Full Store visual mode requires the visual-only BGS gate")
-endif()
-if(HOMEBREW_TAB_ENABLE_STORE_LIVE_VISUAL_LOOPBACK AND
-   NOT HOMEBREW_TAB_ENABLE_STORE_FULL_VISUAL)
-  message(FATAL_ERROR "Live Store loopback feed requires full visual mode")
 endif()
 if(HOMEBREW_TAB_ENABLE_STORE_SEARCH_BACK AND
    NOT HOMEBREW_TAB_ENABLE_STORE_FULL_VISUAL)
@@ -132,10 +104,6 @@ endif()
 if(HOMEBREW_TAB_ENABLE_STORE_VISUAL_PROBE AND
    NOT HOMEBREW_TAB_ENABLE_STORE_SESSION_PROBE)
   message(FATAL_ERROR "Store visual probe requires Store session probe build")
-endif()
-if(HOMEBREW_TAB_ENABLE_STORE_SEARCH_PROBE AND
-   NOT HOMEBREW_TAB_ENABLE_STORE_SESSION_PROBE)
-  message(FATAL_ERROR "Store Search probe requires the Store session probe build")
 endif()
 if(HOMEBREW_TAB_ENABLE_STORE_SESSION_PROBE)
   set(_broker_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../../kfc-store-broker")
@@ -187,6 +155,8 @@ endif()
 option(HOMEBREW_TAB_ENABLE_SHAPE_PROBE
   "Build the one-off Library/Home response-shape diagnostic" OFF)
 target_compile_definitions(HomebrewTabShell PRIVATE
+  HBT_STORE_STARTUP_TRACE=$<BOOL:${HOMEBREW_TAB_STARTUP_TRACE}>
+  HBT_STORE_DIAG_SKIP_PAD=$<BOOL:${HOMEBREW_TAB_DIAG_SKIP_PAD}>
   KFC_NATIVE_STORE_LAYOUT_V2_TRANSPORT=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_NATIVE_LAYOUT_V2_TRANSPORT}>
   HBT_SHAPE_PROBE=$<BOOL:${HOMEBREW_TAB_ENABLE_SHAPE_PROBE}>
   HBT_STORE_SESSION_PROBE=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_SESSION_PROBE}>
@@ -194,19 +164,13 @@ target_compile_definitions(HomebrewTabShell PRIVATE
   HBT_STORE_RESIDENT_VISUAL=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_RESIDENT_VISUAL}>
   HBT_STORE_VISUAL_ONLY_BGS=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_VISUAL_ONLY_BGS}>
   HBT_STORE_FULL_VISUAL=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_FULL_VISUAL}>
-  HBT_STORE_LIVE_VISUAL_LOOPBACK=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_LIVE_VISUAL_LOOPBACK}>
   HBT_STORE_SEARCH_BACK=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_SEARCH_BACK}>
   HBT_STORE_TARGET_RETRY=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_TARGET_RETRY}>
-  HBT_STORE_SEARCH_PROBE=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_SEARCH_PROBE}>
-  HBT_STORE_SYSTEM_OPENURL_PROBE=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_SYSTEM_OPENURL_PROBE}>
-  HBT_STORE_SYSTEM_NAVIGATION_SHAPE_PROBE=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_SYSTEM_NAVIGATION_SHAPE_PROBE}>
   HBT_STORE_INSTALL_EXPERIMENT=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_INSTALL_EXPERIMENT}>
   HBT_STORE_DIRECT_INSTALL_LIVE=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_DIRECT_INSTALL_LIVE}>
   HBT_STORE_NATIVE_LOGIN=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_NATIVE_LOGIN}>
   HBT_STORE_NATIVE_LOGIN_ACTION=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_NATIVE_LOGIN_ACTION}>
   HBT_STORE_NATIVE_SEARCH_MAILBOX=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_NATIVE_SEARCH_MAILBOX}>
-  HBT_STORE_WORKER_EVAL_UNSAFE=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_WORKER_EVAL_UNSAFE}>
-  HBT_STORE_NATIVE_FOCUS_PROBE=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_NATIVE_FOCUS_PROBE}>
   HBT_STORE_NATIVE_SCENE_PROBE=$<BOOL:${HOMEBREW_TAB_ENABLE_STORE_NATIVE_SCENE_PROBE}>)
 onion_configure_executable(HomebrewTabShell CXX_STANDARD 20
   OUTPUT_NAME "HomebrewTabShell.elf")
@@ -386,81 +350,12 @@ if(HOMEBREW_TAB_ENABLE_STORE_RESIDENT_VISUAL)
         VERBATIM)
       target_sources(HomebrewTabShell PRIVATE "${_search_back_inc}")
     endif()
-    if(HOMEBREW_TAB_ENABLE_STORE_SYSTEM_OPENURL_PROBE)
-      set(_system_openurl_js
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../../store-rnps-js-hook/system-openurl-probe.js")
-      set(_system_openurl_inc
-        "${CMAKE_CURRENT_BINARY_DIR}/store_system_openurl_probe_js.inc")
-      add_custom_command(
-        OUTPUT "${_system_openurl_inc}"
-        COMMAND "${CMAKE_COMMAND}"
-          "-DINPUT=${_system_openurl_js}"
-          "-DOUTPUT=${_system_openurl_inc}"
-          -P "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/EmbedStoreScript.cmake"
-        DEPENDS "${_system_openurl_js}"
-          "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/EmbedStoreScript.cmake"
-        VERBATIM)
-      target_sources(HomebrewTabShell PRIVATE
-        store_system_openurl_telemetry.cpp "${_system_openurl_inc}")
-    endif()
-    if(HOMEBREW_TAB_ENABLE_STORE_SYSTEM_NAVIGATION_SHAPE_PROBE)
-      set(_system_nav_shape_js
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../../store-rnps-js-hook/system-navigation-shape-probe.js")
-      set(_system_nav_shape_inc
-        "${CMAKE_CURRENT_BINARY_DIR}/store_system_navigation_shape_probe_js.inc")
-      add_custom_command(
-        OUTPUT "${_system_nav_shape_inc}"
-        COMMAND "${CMAKE_COMMAND}"
-          "-DINPUT=${_system_nav_shape_js}"
-          "-DOUTPUT=${_system_nav_shape_inc}"
-          -P "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/EmbedStoreScript.cmake"
-        DEPENDS "${_system_nav_shape_js}"
-          "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/EmbedStoreScript.cmake"
-        VERBATIM)
-      target_sources(HomebrewTabShell PRIVATE
-        store_system_navigation_shape_telemetry.cpp "${_system_nav_shape_inc}")
-    endif()
   endif()
   target_link_libraries(HomebrewTabShell PRIVATE StoreResidentClient SceNetCtl)
 endif()
-if(HOMEBREW_TAB_ENABLE_STORE_LIVE_VISUAL_LOOPBACK OR
-   HOMEBREW_TAB_ENABLE_STORE_NATIVE_LOGIN)
+if(HOMEBREW_TAB_ENABLE_STORE_NATIVE_LOGIN)
   target_sources(HomebrewTabShell PRIVATE store_live_visual_loopback.cpp)
   target_link_libraries(HomebrewTabShell PRIVATE SceNet)
-endif()
-if(HOMEBREW_TAB_ENABLE_STORE_LIVE_VISUAL_LOOPBACK)
-  foreach(_name IN ITEMS live-visual-client live-visual-wiring)
-    string(REPLACE "-" "_" _embedded_name "${_name}")
-    set(_script
-      "${CMAKE_CURRENT_SOURCE_DIR}/../../../store-rnps-js-hook/${_name}.js")
-    set(_inc "${CMAKE_CURRENT_BINARY_DIR}/store_${_embedded_name}_js.inc")
-    add_custom_command(
-      OUTPUT "${_inc}"
-      COMMAND "${CMAKE_COMMAND}"
-        "-DINPUT=${_script}"
-        "-DOUTPUT=${_inc}"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/EmbedStoreScript.cmake"
-      DEPENDS "${_script}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/EmbedStoreScript.cmake"
-      VERBATIM)
-    target_sources(HomebrewTabShell PRIVATE "${_inc}")
-  endforeach()
-endif()
-if(HOMEBREW_TAB_ENABLE_STORE_SEARCH_PROBE)
-  set(_search_probe_js
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../../store-rnps-js-hook/search-transport-probe.js")
-  set(_search_probe_inc
-    "${CMAKE_CURRENT_BINARY_DIR}/store_search_transport_probe_js.inc")
-  add_custom_command(
-    OUTPUT "${_search_probe_inc}"
-    COMMAND "${CMAKE_COMMAND}"
-      "-DINPUT=${_search_probe_js}"
-      "-DOUTPUT=${_search_probe_inc}"
-      -P "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/EmbedStoreScript.cmake"
-    DEPENDS "${_search_probe_js}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/EmbedStoreScript.cmake"
-    VERBATIM)
-  target_sources(HomebrewTabShell PRIVATE "${_search_probe_inc}")
 endif()
 if(HOMEBREW_TAB_ENABLE_STORE_INSTALL_EXPERIMENT)
   target_sources(HomebrewTabShell PRIVATE
@@ -607,13 +502,6 @@ if(HOMEBREW_TAB_ENABLE_STORE_NATIVE_LOGIN)
   endif()
 endif()
 
-if(HOMEBREW_TAB_ENABLE_STORE_NATIVE_FOCUS_PROBE)
-  target_sources(HomebrewTabShell PRIVATE
-    store_native_focus_probe.cpp
-    store_native_focus_probe_ps5.cpp
-    store_native_focus_relation.cpp)
-  target_link_libraries(HomebrewTabShell PRIVATE SceSystemService)
-endif()
 if(HOMEBREW_TAB_ENABLE_STORE_NATIVE_SCENE_PROBE OR
    HOMEBREW_TAB_ENABLE_STORE_INSTALL_EXPERIMENT)
   target_sources(HomebrewTabShell PRIVATE store_native_scene_probe.cpp)

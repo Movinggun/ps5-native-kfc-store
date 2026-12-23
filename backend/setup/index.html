@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Set up Native Store</title>
+  <link rel="stylesheet" href="/setup/setup.css">
+  <script src="/setup/setup.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="masthead"><span class="mark">N</span><div><strong>NATIVE STORE</strong><small>FIRST-TIME SETUP</small></div></header>
+    <div class="intro"><span class="eyebrow">WELCOME</span><h1>Your Store, ready in a few steps.</h1>
+      <p>Choose where your packages live, set an admin password, and tell your PS5 how to reach this computer. The Store finds game details automatically.</p></div>
+    <form id="setupForm" class="grid">
+      <section class="card">
+        <div class="step"><span>1</span><div><h2>Protect your admin page</h2><p>This password is used to edit your catalog and Store layout.</p></div></div>
+        <div class="fields two">
+          <label>Admin password <input id="password" type="password" autocomplete="new-password" minlength="10" required></label>
+          <label>Confirm password <input id="confirmPassword" type="password" autocomplete="new-password" minlength="10" required></label>
+        </div>
+        <p class="hint">Use at least 10 characters. For remote administration, use HTTPS or a trusted private network.</p>
+      </section>
+      <section class="card">
+        <div class="step"><span>2</span><div><h2>Choose your package folders</h2><p>Pick the parent folders that contain all your PS4 and PS5 games. The server scans inside their subfolders too. Add each separate drive or network share that holds packages.</p></div></div>
+        <div id="packageFolders"></div>
+        <button id="addFolder" class="secondary" type="button">+ Add another folder</button>
+        <p class="hint">On Windows, you can paste a network path such as <code>\\server\share\games</code>. The share must be accessible to the account running this server.</p>
+        <label class="optional">Artwork folder <span>(optional)</span>
+          <div class="path-line"><input id="artworkDirectory" type="text" placeholder="Leave blank to use artwork inside PKGs"><button id="browseArtwork" type="button" class="secondary">Browse</button><button id="checkArtwork" type="button" class="secondary">Check</button></div>
+          <small id="artworkStatus"></small>
+        </label>
+      </section>
+      <section class="card">
+        <div class="step"><span>3</span><div><h2>Connect your PS5</h2><p>The console and this server must be on the same network. Use an address your PS5 can reach.</p></div></div>
+        <div class="fields two">
+          <label>Server address for the PS5 <input id="publicOrigin" type="url" placeholder="http://&lt;your-LAN-IP&gt;:4178" required></label>
+          <label>Server port <input id="port" type="number" min="1024" max="65535" value="4178" required></label>
+        </div>
+        <div id="addresses" class="address-list"></div>
+        <div class="fields two advanced">
+          <label>Default download speed (Mb/s) <input id="speed" type="number" min="1" max="10000" value="10"></label>
+          <label class="checkbox"><input id="autoApprove" type="checkbox" checked> Approve new consoles automatically</label>
+        </div>
+        <p class="hint">After setup, the admin Overview will show folder and connection checks. Copy this server address to the PS5 when its ELF asks for it.</p>
+      </section>
+      <section class="finish card">
+        <div id="error" class="error" role="alert" hidden></div>
+        <button id="finish" class="primary" type="submit">Create my Store</button>
+        <p class="hint">Setup is protected by the one-time link and closes after you finish. The Store server starts automatically.</p>
+      </section>
+    </form>
+    <section id="complete" class="card complete" hidden><div class="success">✓</div><h2>Your Store is ready</h2>
+      <p>The server is starting. The admin page will open shortly. Keep this terminal window running.</p>
+      <p><strong>PS5 server address</strong><br><code id="finalOrigin"></code></p>
+      <a id="adminLink" class="primary link" href="#">Open administration</a>
+    </section>
+  </main>
+  <dialog id="folderDialog"><div class="dialog-head"><div><span class="eyebrow">SERVER FOLDERS</span><h2>Choose a folder</h2></div><button id="closeDialog" type="button" class="icon">✕</button></div>
+    <p class="hint">These folders are on the computer running Native Store.</p>
+    <div id="drives" class="drives"></div>
+    <div class="path-line"><input id="folderPath" type="text" aria-label="Folder path"><button id="goFolder" type="button" class="secondary">Go</button></div>
+    <div id="folderError" class="error" hidden></div>
+    <div id="folderList" class="folder-list"></div>
+    <div class="dialog-actions"><button id="upFolder" type="button" class="secondary">Up one folder</button><button id="selectFolder" type="button" class="primary">Select this folder</button></div>
+  </dialog>
+</body>
+</html>

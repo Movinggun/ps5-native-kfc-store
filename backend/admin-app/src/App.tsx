@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Database, Gamepad2, LayoutDashboard, LoaderCircle, LogOut,
   RefreshCw, Save, Search, Server, ShieldCheck } from 'lucide-react';
 import { api, clearToken, getToken, setToken } from './api';
 import type { CatalogAdmin, CatalogGame, CatalogPackage, ScanStatus,
-  StoreConsole, StoreGroup } from './api';
+  SetupStatus, StoreConsole, StoreGroup } from './api';
 import NativeStoreEditor from './NativeStoreEditor';
 
 type Page = 'overview' | 'catalog' | 'native-store' | 'consoles';
@@ -26,6 +26,7 @@ export default function App() {
   const [page, setPage] = useState<Page>('overview');
   const [catalog, setCatalog] = useState<CatalogAdmin | null>(null);
   const [scan, setScan] = useState<ScanStatus | null>(null);
+  const [setup, setSetup] = useState<SetupStatus | null>(null);
   const [consoles, setConsoles] = useState<StoreConsole[]>([]);
   const [groups, setGroups] = useState<{ revision: number; items: StoreGroup[] } | null>(null);
   const [error, setError] = useState('');
@@ -33,11 +34,12 @@ export default function App() {
   const [busy, setBusy] = useState(false);
 
   async function load() {
-    const [nextCatalog, nextScan, nextConsoles, nextGroups] = await Promise.all([
+    const [nextCatalog, nextScan, nextConsoles, nextGroups, nextSetup] = await Promise.all([
       api.catalogAdmin(), api.scanStatus().catch(() => null), api.consoles(), api.groups(),
+      api.setupStatus().catch(() => null),
     ]);
     setCatalog(nextCatalog); setScan(nextScan); setConsoles(nextConsoles.items);
-    setGroups(nextGroups); setSignedIn(true); setError('');
+    setGroups(nextGroups); setSetup(nextSetup); setSignedIn(true); setError('');
   }
   useEffect(() => {
     if (!getToken()) return;
@@ -45,10 +47,20 @@ export default function App() {
       clearToken(); setSignedIn(false); setError(message(cause));
     });
   }, []);
+  useEffect(() => {
+    if (!signedIn || (scan?.status !== 'idle' && scan?.status !== 'scanning')) return;
+    const timer = setInterval(() => {
+      void load().catch(cause => setError(message(cause)));
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [signedIn, scan?.status]);
   async function connect(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setError('');
-    setToken(tokenText.trim());
-    try { await load(); setTokenText(''); }
+    try {
+      const result = await api.adminLogin(tokenText);
+      setToken(result.token);
+      await load(); setTokenText('');
+    }
     catch (cause) { clearToken(); setError(message(cause)); }
     finally { setBusy(false); }
   }
@@ -58,7 +70,7 @@ export default function App() {
     finally { setBusy(false); }
   }
   function logout() {
-    clearToken(); setSignedIn(false); setCatalog(null); setScan(null);
+    clearToken(); setSignedIn(false); setCatalog(null); setScan(null); setSetup(null);
     setConsoles([]); setGroups(null); setPage('overview'); setNotice('');
   }
   if (!signedIn) return <div className="login-screen"><div className="login-layout">
@@ -68,9 +80,10 @@ export default function App() {
     </div>
     <form className="login-panel" onSubmit={event => void connect(event)}>
       <h2>Administrator access</h2>
-      <p>Enter the admin token from your server configuration. It stays in this browser tab for this session.</p>
-      <label className="field"><span>Admin token</span><input type="password" value={tokenText}
-        onChange={event => setTokenText(event.target.value)} autoComplete="off" required autoFocus /></label>
+      <p>Enter the password you chose during setup. Legacy admin tokens still work. Your session stays in this browser tab.</p>
+      <label className="field"><span>Admin password</span><input type="password" value={tokenText}
+        onChange={event => setTokenText(event.target.value)} autoComplete="current-password" required autoFocus /></label>
+      <p className="hint">Use HTTPS for remote administration, or connect on a trusted private network.</p>
       {error && <div className="alert" role="alert">{error}</div>}
       <button className="btn btn-primary" disabled={busy} type="submit">
         {busy && <LoaderCircle className="spin" size={17} />} Open administration</button>
@@ -114,7 +127,7 @@ export default function App() {
         </div>
         {error && <div className="alert" role="alert">{error}</div>}
         {notice && <div className="notice" role="status">{notice}</div>}
-        {page === 'overview' && <Overview catalog={catalog} scan={scan} consoles={consoles}
+        {page === 'overview' && <Overview catalog={catalog} scan={scan} setup={setup} consoles={consoles}
           onScan={async () => { setBusy(true); setError(''); try {
             const result = await api.scan(); await load();
             setNotice(`Scan complete: ${result.indexed} indexed, ${result.errors} errors.`);
@@ -130,12 +143,20 @@ export default function App() {
   </div>;
 }
 
-function Overview({ catalog, scan, consoles, onScan, busy, onPage }: {
-  catalog: CatalogAdmin | null; scan: ScanStatus | null; consoles: StoreConsole[];
+function Overview({ catalog, scan, setup, consoles, onScan, busy, onPage }: {
+  catalog: CatalogAdmin | null; scan: ScanStatus | null; setup: SetupStatus | null;
+  consoles: StoreConsole[];
   onScan: () => Promise<void>; busy: boolean; onPage: (page: Page) => void;
 }) {
   const games = catalog?.catalog.games || [];
   const packages = games.reduce((count, game) => count + game.packages.length, 0);
+  const basePackages = games.reduce((count, game) =>
+    count + game.packages.filter(item => item.type === 'base').length, 0);
+  const missingBaseGames = scan?.status === 'ready' && packages > 0 && basePackages === 0;
+  const foldersReady = setup?.directories.length && setup.directories.every(item => item.readable);
+  const serverReady = !!foldersReady && !!setup?.origin.reachable;
+  const scanProblem = !!setup?.scan && (setup.scan.status === 'error' ||
+    !!setup.scan.errors || !!setup.scan.unavailableRoots || !!setup.scan.unreadableDirectories);
   return <div className="stack"><div className="metric-grid">
     {[['GAMES', games.length, 'Discovered titles'], ['PACKAGES', packages, 'Base games, updates and add-ons'],
       ['CONSOLES', consoles.length, `${consoles.filter(item => item.approved).length} approved`],
@@ -143,6 +164,33 @@ function Overview({ catalog, scan, consoles, onScan, busy, onPage }: {
       <div className="metric-card" key={label}><span>{label}</span><strong>{value}</strong>
         <small>{detail}</small></div>)}
   </div><div className="surface-panel panel-pad"><div className="panel-heading">
+      <div><span className="eyebrow">SETUP CHECK</span><h2>{serverReady ? scanProblem ?
+          'Check your package scan' :
+        missingBaseGames ? 'No base games found' :
+        setup!.packages > 0 ? 'Ready for your PS5' :
+          setup!.scan?.pending ? 'Waiting for packages to finish copying' :
+            'Connected — add your packages' : 'Check your connection'}</h2>
+        <p>{serverReady ? scanProblem ?
+          'The server is reachable, but some packages or folders could not be scanned.' :
+          missingBaseGames ?
+            'The selected folders contain only updates or add-ons. Include a folder with base game PKGs so your PS5 Store has games to browse.' :
+            'Your package folders and console address are reachable from this computer.' :
+          'Review the folder and address checks below before opening the Store on your PS5.'}</p></div></div>
+      {setup && <div className="setup-checks">
+        <div><strong>PS5 server address</strong><code>{setup.publicOrigin}</code>
+          <span>{setup.origin.reachable ? '✓ Server responds here' : `⚠ ${setup.origin.message}`}</span></div>
+        {setup.directories.map(item => <div key={item.id}><strong>{item.id}</strong>
+          <code>{item.path}</code><span>{item.readable ?
+            `✓ Folder readable · ${item.pkgFilesHere ?? 0} PKGs at this level` :
+            `⚠ ${item.message}`}</span></div>)}
+        <div><strong>Catalog scan</strong><span>{setup.scan ?
+          `${setup.scan.indexed} indexed · ${basePackages} base games · ${setup.scan.pending} settling · ${setup.scan.errors} errors` :
+          'Automatic scanning is off'}</span>
+          {setup.scan?.error && <small>{setup.scan.error}</small>}
+          {setup.scan && setup.scan.pending > 0 &&
+            <small>New files appear after copying finishes and the scanner sees them unchanged.</small>}</div>
+      </div>}
+    </div><div className="surface-panel panel-pad"><div className="panel-heading">
       <div><span className="eyebrow">MEDIA LIBRARY</span><h2>Package discovery</h2>
         <p>{scan ? 'Configured folders are scanned automatically. Use Rescan after adding packages.' :
           'Automatic scanning is disabled. Edit the catalog file to add packages.'}</p></div>
@@ -341,7 +389,7 @@ function ConsoleAccess({ consoles, groups, refresh, reportError, reportNotice }:
       {!consoles.length && <div className="empty">No consoles have connected yet.</div>}</div></div>
     <div className="surface-panel panel-pad"><div className="panel-heading"><div>
       <span className="eyebrow">ACCESS GROUPS</span><h2>Groups</h2>
-      <p>Group permissions apply to consoles assigned above.</p></div>
+      <p>Group permissions apply to consoles assigned above. A console needs Browse to connect; Download alone leaves it waiting.</p></div>
       <div className="panel-actions"><button className="btn btn-soft btn-small" onClick={addGroup}>Add group</button>
         <button className="btn btn-primary btn-small" disabled={busy} onClick={() => void saveGroups()}>Save groups</button></div></div>
       <div className="list-grid" style={{ marginTop: 18 }}>{draftGroups.map((group, index) =>
@@ -368,8 +416,31 @@ function ConsoleCard({ item, groups, busy, save }: {
   const [speed, setSpeed] = useState(item.speedLimitMbps);
   const [selectedGroups, setSelectedGroups] = useState(item.groups);
   const [permissions, setPermissions] = useState(item.permissions);
-  useEffect(() => { setApproved(item.approved); setSpeed(item.speedLimitMbps);
-    setSelectedGroups(item.groups); setPermissions(item.permissions); }, [item]);
+  const serverFields = JSON.stringify([item.approved, item.speedLimitMbps,
+    item.groups, item.permissions]);
+  const previousServer = useRef({ consoleId: item.consoleId,
+    approved: item.approved, speed: item.speedLimitMbps,
+    groups: [...item.groups], permissions: [...item.permissions] });
+  useEffect(() => {
+    const previous = previousServer.current;
+    const differentConsole = item.consoleId !== previous.consoleId;
+    const sameList = (left: string[], right: string[]) =>
+      left.length === right.length && left.every((value, index) => value === right[index]);
+    // Refresh each untouched field without erasing edits during scan polling.
+    if (differentConsole || approved === previous.approved) setApproved(item.approved);
+    if (differentConsole || speed === previous.speed) setSpeed(item.speedLimitMbps);
+    if (differentConsole || sameList(selectedGroups, previous.groups)) setSelectedGroups(item.groups);
+    if (differentConsole || sameList(permissions, previous.permissions)) setPermissions(item.permissions);
+    previousServer.current = { consoleId: item.consoleId,
+      approved: item.approved, speed: item.speedLimitMbps,
+      groups: [...item.groups], permissions: [...item.permissions] };
+  }, [item.consoleId, serverFields]);
+  const effectivePermissions = new Set(permissions);
+  for (const group of groups)
+    if (selectedGroups.includes(group.id))
+      for (const permission of group.permissions) effectivePermissions.add(permission);
+  const downloadWithoutBrowse = effectivePermissions.has('package.download') &&
+    !effectivePermissions.has('catalog.read');
   return <div className="list-card"><h3>{item.consoleId.slice(0, 8)}…</h3>
     <small style={{ overflowWrap: 'anywhere' }}>{item.consoleId}</small>
     <p><span className={`status-pill${item.approved && !item.revoked ? ' status-ok' : ''}`}>
@@ -386,7 +457,8 @@ function ConsoleCard({ item, groups, busy, save }: {
     {groups.length > 0 && <label className="field"><span>Groups</span><select multiple value={selectedGroups}
       onChange={event => setSelectedGroups(Array.from(event.target.selectedOptions, option => option.value))}>
       {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}
-    <div className="panel-actions"><button className="btn btn-primary btn-small" disabled={busy || item.revoked}
+    {downloadWithoutBrowse && <p className="hint" role="alert">Download requires Browse. Enable Browse directly or through a group before saving.</p>}
+    <div className="panel-actions"><button className="btn btn-primary btn-small" disabled={busy || item.revoked || downloadWithoutBrowse}
       onClick={() => save({ approved, speedLimitMbps: speed, groups: selectedGroups, permissions })}>Save console</button></div>
   </div>;
 }

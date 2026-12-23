@@ -1,13 +1,13 @@
 {
   "name": "native-playstation-store-server",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "private": true,
   "description": "Standalone LAN backend for the native Store overlay",
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "node src/server.js",
+    "start": "node start.js",
     "release:check": "node scripts/check-release.js",
     "release:source": "node scripts/build-release.js"
   },

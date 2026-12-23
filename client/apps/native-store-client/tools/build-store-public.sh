@@ -12,7 +12,7 @@ http="$shop/http-installer-helper"
 broker="$root/apps/kfc-store-broker"
 resident="$broker/resident-helper"
 project="$root/apps/native-store-client"
-out="$project/build-store-public"
+out=${NATIVE_STORE_BUILD_DIR:-"$project/build-store-public"}
 inputs="$out/inputs"
 mkdir -p "$inputs/http" "$inputs/broker" "$inputs/resident" "$inputs/stubs"
 export PS5_PAYLOAD_SDK="$sdk"
@@ -140,6 +140,8 @@ ld.lld -m elf_x86_64 --shared -soname libSceCommonDialog.sprx \
 "$sdk/bin/prospero-cmake" -S "$project" -B "$out" -G Ninja \
     -D_store_node_executable:FILEPATH="$node_for_cmake" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DHOMEBREW_TAB_STARTUP_TRACE="${NATIVE_STORE_STARTUP_TRACE:-OFF}" \
+    -DHOMEBREW_TAB_DIAG_SKIP_PAD="${NATIVE_STORE_DIAG_SKIP_PAD:-OFF}" \
     -DHOMEBREW_TAB_STORE_PUBLIC_BUILD=ON \
     -DONIONHEN_SOURCE_DIR="$onion_source" \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
@@ -156,15 +158,13 @@ ld.lld -m elf_x86_64 --shared -soname libSceCommonDialog.sprx \
     -DHOMEBREW_TAB_ENABLE_STORE_FULL_VISUAL=ON \
     -DHOMEBREW_TAB_ENABLE_STORE_INSTALL_EXPERIMENT=ON \
     -DHOMEBREW_TAB_ENABLE_STORE_DIRECT_INSTALL_LIVE=ON \
-    -DHOMEBREW_TAB_ENABLE_STORE_NATIVE_FOCUS_PROBE=ON \
     -DHOMEBREW_TAB_ENABLE_STORE_NATIVE_SCENE_PROBE=ON \
     -DHOMEBREW_TAB_ENABLE_STORE_NATIVE_LAYOUT_V2_TRANSPORT=ON \
     -DHOMEBREW_TAB_ENABLE_STORE_NATIVE_LOGIN=ON \
     -DHOMEBREW_TAB_ENABLE_STORE_NATIVE_LOGIN_ACTION=OFF \
     -DHOMEBREW_TAB_ENABLE_STORE_NATIVE_SEARCH_MAILBOX=ON \
     -DHOMEBREW_TAB_ENABLE_STORE_SEARCH_BACK=ON \
-    -DHOMEBREW_TAB_ENABLE_STORE_TARGET_RETRY=ON \
-    -DHOMEBREW_TAB_ENABLE_STORE_LIVE_VISUAL_LOOPBACK=OFF
+    -DHOMEBREW_TAB_ENABLE_STORE_TARGET_RETRY=ON
 
 # Fail if the intended public compile definition or isolated broker archive
 # was silently ignored by the selected CMake profile.

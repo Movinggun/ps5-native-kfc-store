@@ -77,10 +77,9 @@ function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
     configError("defaultSpeedLimitMbps must be 1–10000");
   if (typeof input.autoApproveConsoles !== "boolean")
     configError("autoApproveConsoles must be a boolean");
-  const adminToken = process.env.NATIVE_STORE_ADMIN_TOKEN;
-  if (typeof adminToken !== "string" ||
-      !/^[A-Za-z0-9_-]{32,256}$/.test(adminToken))
-    configError("set NATIVE_STORE_ADMIN_TOKEN to 32–256 random URL-safe characters");
+  const adminToken = process.env.NATIVE_STORE_ADMIN_TOKEN || "";
+  if (adminToken && !/^[A-Za-z0-9_-]{32,256}$/.test(adminToken))
+    configError("NATIVE_STORE_ADMIN_TOKEN must be 32–256 random URL-safe characters");
   const dataDirectory = path.resolve(base, input.dataDirectory);
   const generatedArtworkDirectory = path.join(dataDirectory, "artwork");
   const artworkDirectories = directoryMap(input.artworkDirectories ?? [],
@@ -104,6 +103,7 @@ function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
   return {
     host, port, origin: origin.origin, adminToken,
     dataDirectory,
+    adminCredentialsFile: path.join(dataDirectory, "admin-password.json"),
     catalogFile: path.resolve(base, input.catalogFile),
     packageDirectories: directoryMap(input.packageDirectories, "packageDirectories", base),
     artworkDirectories, generatedArtworkDirectory, metadataDirectory,

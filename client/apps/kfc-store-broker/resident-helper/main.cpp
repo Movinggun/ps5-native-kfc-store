@@ -704,14 +704,16 @@ void status_reply(int fd) {
         status.helper.downloaded_bytes : status.backend.bytes;
     const std::uint64_t total = status.helper.total_bytes > 0 ?
         status.helper.total_bytes : status.backend.total;
-    char prefix[224];
+    char prefix[320];
     const int count = std::snprintf(prefix, sizeof(prefix),
         "{\"ready\":%s,\"installEnabled\":%s,\"state\":\"%s\","
         "\"downloadedBytes\":%llu,\"totalBytes\":%llu,"
-        "\"reinstallableProductIds\":[",
+        "\"productId\":\"%s\",\"reinstallableProductIds\":[",
         active ? "true" : "false", active && install_enabled ? "true" : "false",
         state_name(status.state), static_cast<unsigned long long>(bytes),
-        static_cast<unsigned long long>(total));
+        static_cast<unsigned long long>(total),
+        resident::valid_synthetic_product_id(status.store_product_id) ?
+            status.store_product_id.c_str() : "");
     if (count <= 0 || static_cast<std::size_t>(count) >= sizeof(prefix)) return;
     std::string body(prefix, static_cast<std::size_t>(count));
     const auto available = active && install_enabled ?

@@ -52,8 +52,8 @@ function createAuth(state, config) {
     const row = state.read().consoles[consoleId];
     if (!row || !equalHash(row.secretHash, hash(consoleSecret))) return null;
     if (row.revoked) return { state: "denied" };
-    if (!row.approved || !permissions(row).has("catalog.read") ||
-        !permissions(row).has("package.download")) return { state: "pending" };
+    if (!row.approved || !permissions(row).has("catalog.read"))
+      return { state: "pending" };
     const token = tokenFor(consoleSecret, row.tokenEpoch);
     if (Date.now() - row.lastSeenAt > POLL_INTERVAL_MS ||
         row.tokenHash !== hash(token) || row.tokenExpiresAt <= Date.now())

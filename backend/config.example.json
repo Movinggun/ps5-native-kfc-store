@@ -8,6 +8,8 @@
   ],
   "artworkDirectories": [],
   "metadataDirectory": "./metadata",
+  "artworkEnrichment": true,
+  "campaignArtwork": true,
   "scan": {
     "enabled": true,
     "intervalSeconds": 30,

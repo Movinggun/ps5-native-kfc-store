@@ -210,7 +210,10 @@ HelperReply Ps5HelperClient::submit(std::string_view ticket_url,
     char *encoded = json_dumps(request, JSON_COMPACT | JSON_ENSURE_ASCII);
     json_decref(request);
     if (!encoded) return out;
-    const Exchange response = exchange(encoded, 30);
+    // A long native call may outlive this bounded reply wait. The caller
+    // reconciles a lost reply from exact, read-only native status instead of
+    // resubmitting the package.
+    const Exchange response = exchange(encoded, 120);
     secure_zero(encoded, std::strlen(encoded));
     std::free(encoded);
     out.delivery = response.delivery;

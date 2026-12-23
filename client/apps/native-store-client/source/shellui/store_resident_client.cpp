@@ -503,6 +503,8 @@ StoreResidentStatus fetch_store_resident_status(StoreResidentIo &io) {
       cJSON_GetObjectItemCaseSensitive(root.get(), "downloadedBytes") : nullptr;
   const cJSON *total = root ?
       cJSON_GetObjectItemCaseSensitive(root.get(), "totalBytes") : nullptr;
+  const cJSON *product = root ?
+      cJSON_GetObjectItemCaseSensitive(root.get(), "productId") : nullptr;
   const cJSON *reinstallable = root ?
       cJSON_GetObjectItemCaseSensitive(root.get(), "reinstallableProductIds") :
       nullptr;
@@ -514,7 +516,10 @@ StoreResidentStatus fetch_store_resident_status(StoreResidentIo &io) {
       !cJSON_IsString(state) || !state->valuestring ||
       !status_state(state->valuestring) ||
       !status_bytes(downloaded) || !status_bytes(total) ||
-      downloaded->valuedouble > total->valuedouble || fields != 6 ||
+      downloaded->valuedouble > total->valuedouble || fields != 7 ||
+      !cJSON_IsString(product) || !product->valuestring ||
+      (product->valuestring[0] &&
+       !synthetic_product_id(product->valuestring)) ||
       !cJSON_IsArray(reinstallable) ||
       cJSON_GetArraySize(reinstallable) > 32) {
     status.result = StoreResidentResult::unsafe_projection;
@@ -533,6 +538,7 @@ StoreResidentStatus fetch_store_resident_status(StoreResidentIo &io) {
   status.ready = cJSON_IsTrue(ready);
   status.install_enabled = cJSON_IsTrue(install);
   status.state = state->valuestring;
+  status.product_id = product->valuestring;
   status.downloaded_bytes =
       static_cast<std::uint64_t>(downloaded->valuedouble);
   status.total_bytes = static_cast<std::uint64_t>(total->valuedouble);

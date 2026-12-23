@@ -1,4 +1,4 @@
-name: Publish preview release
+name: Publish v0.1.4 preview release
 
 on:
   push:
@@ -24,11 +24,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/git/blobs/ef1a2a0ee2433f1ee2c3bbb7076d926034b1820d" --jq '.content' | base64 --decode > NativeStore.elf
-          printf '%s  NativeStore.elf\n' '4d1a60e9c890f9472a4d03b4bdd860fd0e27211b62ffb58633ecc31ae1d1fd67' > NativeStore.elf.sha256
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/1e2bff473104970bfb96394c5de59f8e77beec7c" --jq '.content' | base64 --decode > NativeStore.elf
+          printf '%s  NativeStore.elf\n' 'b14d48a29811d6c07f1c59ac0d1c48f3f857b576f2d9894c94373a0cf340bdc1' > NativeStore.elf.sha256
           sha256sum --check NativeStore.elf.sha256
       - name: Publish preview release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.1.3 ../releases/native-store-public-v0.1.3.tar.gz ../releases/native-store-public-v0.1.3.tar.gz.sha256 NativeStore.elf NativeStore.elf.sha256 client/NOTICE.md client/LICENSE --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'v0.1.3 preview' --notes-file RELEASE_NOTES.md --prerelease
+          gh release create v0.1.4 ../releases/native-store-public-v0.1.4.tar.gz ../releases/native-store-public-v0.1.4.tar.gz.sha256 NativeStore.elf NativeStore.elf.sha256 client/NOTICE.md client/LICENSE --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'v0.1.4 preview' --notes-file RELEASE_NOTES.md --prerelease

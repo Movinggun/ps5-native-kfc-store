@@ -316,8 +316,14 @@ int main() {
 
   LOG_INFO("Injecting HomebrewTabShell (%zu bytes) into SceShellUI pid=%d",
            shell_size, shell_pid);
-  if (!inject_elf(shell_pid,
-                  const_cast<unsigned char *>(homebrew_tab_shell_elf_start))) {
+  // Keep OnionHEN's attach/stager checkpoints visible while the target is
+  // stopped. The normal INFO level is restored as soon as injection returns.
+  const onion_log_level previous_log_level = onion_log_get_level();
+  onion_log_set_level(ONION_LOG_DEBUG);
+  const bool injected = inject_elf(
+      shell_pid, const_cast<unsigned char *>(homebrew_tab_shell_elf_start));
+  onion_log_set_level(previous_log_level);
+  if (!injected) {
     LOG_ERROR("HomebrewTabShell injection failed");
     close(lock_fd);
     return 1;

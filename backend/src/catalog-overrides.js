@@ -7,6 +7,7 @@ const PACKAGE_ID = /^[a-f0-9]{24}$/;
 const ROOT_ID = /^[a-z][a-z0-9_-]{0,39}$/;
 const ART_FILE = /\.(png|jpe?g|webp)$/i;
 const KIND_ORDER = { base: 0, update: 1, dlc: 2 };
+const { compareCatalogPackages } = require("./catalog-order");
 
 function invalid(message) {
   throw Object.assign(new Error(message), { status: 400 });
@@ -97,9 +98,7 @@ function packagePatch(value, id) {
 }
 
 function comparePackages(a, b) {
-  return KIND_ORDER[a.package.type] - KIND_ORDER[b.package.type] ||
-    String(b.package.version || "").localeCompare(String(a.package.version || ""),
-      undefined, { numeric: true }) || a.package.id.localeCompare(b.package.id);
+  return compareCatalogPackages(a.package, b.package);
 }
 
 function applyScanOverrides(discoveredManifest, gameOverrides = {}, packageOverrides = {}) {
@@ -146,9 +145,10 @@ function applyScanOverrides(discoveredManifest, gameOverrides = {}, packageOverr
   const games = [];
   for (const [id, items] of groups) {
     items.sort(comparePackages);
-    const source = items[0].source; // A base package sorts before updates and DLC.
-    const game = { id, title: items[0].package.title || source.title,
-      platform: source.platform,
+    const representative = items.find(item => item.package.type === "base") || items[0];
+    const source = representative.source;
+    const game = { id, title: representative.package.title || source.title,
+      platform: items.some(item => item.package.platform === "PS5") ? "PS5" : source.platform,
       packages: items.map(item => item.package) };
     const firstSeen = (items.some(item => item.package.type === "base") ?
       items.filter(item => item.package.type === "base") : items)

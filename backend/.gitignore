@@ -2,6 +2,7 @@ config.json
 catalog.json
 data/
 media/
+metadata/
 node_modules/
 /test/
 *.log

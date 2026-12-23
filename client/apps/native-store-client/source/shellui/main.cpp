@@ -721,7 +721,7 @@ std::atomic<int> g_store_image_ready_eval{0};
 std::atomic<int> g_store_utility_ready_eval{0};
 #endif
 #if defined(HBT_STORE_INSTALL_EXPERIMENT) && HBT_STORE_INSTALL_EXPERIMENT
-const char kStoreInstallPressObserverScript[] =
+const std::string kStoreInstallPressObserverScript =
 #include "store_install_press_observer_js.inc"
     ;
 #endif
@@ -2749,7 +2749,7 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
       // The native helper may activate only after that first bundle has run;
       // its nonce-bound status callback arms this same realm later.
       g_store_install_observer_eval.store(eval_store_visual(
-          executor, kStoreInstallPressObserverScript,
+          executor, kStoreInstallPressObserverScript.c_str(),
           "kfc-store-install-press-observer.js"),
           std::memory_order_release);
       StoreInstallUiScripts install_ui;
@@ -2830,7 +2830,8 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
       }
 #else
       // The non-live experiment defines an idle observer only.
-      (void)eval_store_visual(executor, kStoreInstallPressObserverScript,
+      (void)eval_store_visual(executor,
+                              kStoreInstallPressObserverScript.c_str(),
                               "kfc-store-install-press-observer.js");
 #endif
 #endif
@@ -2857,6 +2858,38 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
             "kfc-store-install-observer-replay.js"),
             std::memory_order_release);
       }
+#if defined(HBT_STORE_NATIVE_LOGIN) && HBT_STORE_NATIVE_LOGIN
+      // The first Store bundle often runs before the native helper finishes
+      // activation. Keep its inert observer in this JS realm and let it read
+      // the native-issued arm from the nonce-bound local status endpoint.
+      // The relay only observes state; native foreground and press gates still
+      // decide whether an install request can be dispatched.
+      if (g_store_install_observer_eval.load(std::memory_order_acquire) == 1 &&
+          g_store_bgs_adapter_eval.load(std::memory_order_relaxed) == 1) {
+        char status_nonce[33]{};
+        {
+          std::lock_guard<std::mutex> lock(g_store_login_status_nonce_mutex);
+          std::memcpy(status_nonce, g_store_login_status_nonce,
+                      sizeof(status_nonce));
+        }
+        bool valid_nonce = status_nonce[32] == 0;
+        for (std::size_t i = 0; i < 32; ++i)
+          valid_nonce = valid_nonce &&
+              ((status_nonce[i] >= '0' && status_nonce[i] <= '9') ||
+               (status_nonce[i] >= 'a' && status_nonce[i] <= 'f'));
+        if (valid_nonce) {
+          char late_arm[192]{};
+          const int count = std::snprintf(late_arm, sizeof(late_arm),
+              "var o=globalThis.__kfcStoreInstallPressObserverV1;"
+              "if(!o||!o.startLateArm('%s'))"
+              "throw new Error('install-late-arm');", status_nonce);
+          if (count > 0 && count < static_cast<int>(sizeof(late_arm)))
+            (void)eval_store_visual(executor, late_arm,
+                "kfc-store-install-late-arm.js");
+        }
+        sodium_memzero(status_nonce, sizeof(status_nonce));
+      }
+#endif
 #endif
       if (g_store_bgs_adapter_eval.load(std::memory_order_relaxed) == 1 &&
           store_category_id.size() == 36) {
@@ -6548,12 +6581,14 @@ int main() {
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE
   g_run_script_armed.store(true, std::memory_order_release);
 #endif
-#if !defined(HBT_STORE_PUBLIC_BUILD) || !HBT_STORE_PUBLIC_BUILD
+  // Native Store actions (including Search and Install) use ConsoleLog's
+  // bounded marker channel. Public builds need this bridge as well; leaving
+  // it out makes the visual catalog work while every native action stays
+  // unarmed and Search falls back to the legacy browse page.
   const uint64_t shape_clock = monotonic_ms();
   if (shape_clock && install_optional_console_bridge(pid) &&
       shape_probe_opted_in())
     g_shape_install_ms.store(shape_clock, std::memory_order_release);
-#endif
   const char *reload_status = nullptr;
   if (!store_only && !g_ids.empty())
     reload_status = auto_reload_opted_in()

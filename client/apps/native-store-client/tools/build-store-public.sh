@@ -47,6 +47,7 @@ fi
 PATH="/clang64/bin:$PATH" "$sdk/bin/prospero-clang" \
     -std=c11 -Os -Wall -Wextra -Wno-visibility -DPS5_BUILD -D_BSD_SOURCE \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -Wl,--build-id=none \
     -I"$http" -I"$sdk/target/user/homebrew/include" \
     -o "$inputs/http/kfc-http-installer.elf" \
     "$http/main.c" "$http/install_lifecycle.c" \

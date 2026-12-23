@@ -223,7 +223,21 @@ void StoreInstallStatusModel::observe_status(const StoreResidentStatus &status,
   if (!bridge.pending_reconciliation() && status.state == "idle")
     baseline_idle_seen_ = true;
   if (bridge.pending_reconciliation()) {
-    if (!native_acknowledged_ || !baseline_idle_seen_) {
+    // A lost KFCQI reply can be resolved by the helper's read-only status,
+    // but only after it identifies this exact synthetic product. The broker
+    // publishes accepted only after observing fresh native activity for an
+    // uncertain submission, so an old same-title terminal is insufficient.
+    const bool matched_product = !product_id_.empty() &&
+        status.product_id == product_id_;
+    if (!native_acknowledged_ && matched_product &&
+        status.state == "accepted") {
+      native_acknowledged_ = true;
+      kfcqi_accepted_ = true;
+    }
+    // Never accept a terminal belonging to a different or older job. A
+    // terminal for this same product is still insufficient as the first
+    // proof of an uncertain reinstall; its fresh accepted state must be seen.
+    if (!matched_product || !native_acknowledged_ || !baseline_idle_seen_) {
       state_ = StoreInstallUiState::uncertain;
       return;
     }

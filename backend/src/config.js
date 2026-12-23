@@ -95,12 +95,20 @@ function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
     metadataDirectory = path.resolve(base, input.metadataDirectory);
     artworkDirectories.set("metadata", metadataDirectory);
   }
+  const artworkEnrichment = input.artworkEnrichment ?? true;
+  if (typeof artworkEnrichment !== "boolean")
+    configError("artworkEnrichment must be a boolean");
+  const campaignArtwork = input.campaignArtwork ?? true;
+  if (typeof campaignArtwork !== "boolean")
+    configError("campaignArtwork must be a boolean");
   return {
     host, port, origin: origin.origin, adminToken,
     dataDirectory,
     catalogFile: path.resolve(base, input.catalogFile),
     packageDirectories: directoryMap(input.packageDirectories, "packageDirectories", base),
     artworkDirectories, generatedArtworkDirectory, metadataDirectory,
+    artworkEnrichment, enrichedArtworkDirectory: path.join(dataDirectory, "artwork-enrichment"),
+    campaignArtwork, campaignArtworkDirectory: path.join(dataDirectory, "campaign-art"),
     scan: scanConfig(input.scan),
     autoApproveConsoles: input.autoApproveConsoles,
     defaultSpeedLimitMbps: speed

@@ -9,10 +9,16 @@ const { loadConfig } = require("./config");
 const { createState } = require("./state");
 const { createCatalog, verifyInside } = require("./catalog");
 const { createCatalogScanner } = require("./catalog-scan");
+const { createArtworkEnrichment } = require("./artwork-enrichment");
+const { resolveOfficialArt } = require("./official-art-resolver");
+const { createCampaignArt } = require("./campaign-art");
+const { createAutoCampaignArt } = require("./auto-campaign-art");
 const { applyScanOverrides } = require("./catalog-overrides");
 const { createAuth } = require("./auth");
 const { createInstalls } = require("./installs");
+const { syntheticProductId } = require("./store-ems-projection");
 const { storeProjection, guestStoreProjection, nativeV1Snapshot } = require("./store-projection");
+const { previewNativeLayout } = require("./native-store-preview");
 const { defaultLayout, validateLayout, reconcileV1LayoutToCatalog,
   productsForEditor, previewLayout } = require("./native-store-layout");
 const { seedDraft, validateDraft, reconcileLayoutToCatalog, previewDraft,
@@ -113,6 +119,84 @@ function createApp(config) {
   const auth = createAuth(state, config);
   const installs = createInstalls(state, catalog, config);
   const scanner = scanEnabled ? createCatalogScanner(config, catalog.read().manifest) : null;
+  const enrichment = config.artworkEnrichment === true ?
+    createArtworkEnrichment({ dir: config.enrichedArtworkDirectory ||
+      path.join(config.dataDirectory, "artwork-enrichment"), origin: config.origin,
+      resolve: resolveOfficialArt }) : null;
+  const campaign = config.campaignArtwork === true ?
+    createCampaignArt({ dir: config.campaignArtworkDirectory ||
+      path.join(config.dataDirectory, "campaign-art"), origin: config.origin }) : null;
+  const autoCampaign = campaign ? createAutoCampaignArt({
+    dir: config.campaignArtworkDirectory ||
+      path.join(config.dataDirectory, "campaign-art"), origin: config.origin,
+    artDir: config.generatedArtworkDirectory ||
+      path.join(config.dataDirectory, "artwork"),
+    enrichedDir: path.join(config.enrichedArtworkDirectory ||
+      path.join(config.dataDirectory, "artwork-enrichment"), "variants"),
+    campaignArt: campaign, enrichment: game => enrichment?.selection(game) || {},
+    preferOperatorArt: (game, kind) => {
+      const original = catalog.read().manifest.games.find(item => item.id === game.id);
+      return !!original?.[kind] && original[kind].directory !== "scanned";
+    },
+    resolveLocalArt: async name => {
+      const ref = catalog.read().artwork.get(name);
+      if (!ref) return null;
+      try { return (await verifyInside(ref, config.artworkDirectories)).full; }
+      catch { return null; }
+    }
+  }) : null;
+  campaign?.snapshot().catch(cause =>
+    console.warn("Saved campaign artwork could not be loaded:", cause));
+  function campaignPriority() {
+    const saved = state.read();
+    const featured = [], pinned = [];
+    if (activeLayoutSource(saved) === "v2") {
+      for (const tab of currentV2(saved).tabs) {
+        if (!tab.visible) continue;
+        for (const section of tab.sections) {
+          if (!section.visible) continue;
+          if (section.featuredProductId) featured.push(section.featuredProductId);
+          pinned.push(...section.pinnedProductIds);
+        }
+      }
+    } else {
+      const layout = currentV1(saved);
+      for (const tab of layout.tabs) {
+        if (!tab.visible) continue;
+        for (const section of layout.sections) {
+          if (!section.visible || !section.key.startsWith(`${tab.id}/`)) continue;
+          if (section.featuredProductId) featured.push(section.featuredProductId);
+          pinned.push(...section.pinnedProductIds);
+        }
+      }
+    }
+    return [...new Set([...featured, ...pinned])];
+  }
+  function refreshCampaign() {
+    if (autoCampaign) autoCampaign.refresh(catalog.read().games,
+      campaignPriority()).catch(cause =>
+      console.warn("Campaign artwork refresh failed:", cause));
+  }
+  function refreshArtwork() {
+    const games = catalog.read().games;
+    refreshCampaign();
+    if (enrichment) enrichment.refresh(games).then(() => {
+      refreshCampaign();
+    }).catch(cause => console.warn("Artwork refresh failed:", cause));
+  }
+  function projectedGames(source) {
+    const manifest = new Map(source.manifest.games.map(game => [game.id, game]));
+    return publicGames(source.games).map(game => {
+      const selected = enrichment?.selection(game) || {};
+      const original = manifest.get(game.id);
+      // An operator-supplied cover or hero always outranks remote art.
+      return { ...game,
+        coverUrl: original?.cover?.directory !== "scanned" && original?.cover ?
+          game.coverUrl : selected.coverUrl || game.coverUrl,
+        heroUrl: original?.hero?.directory !== "scanned" && original?.hero ?
+          game.heroUrl : selected.heroUrl || game.heroUrl };
+    });
+  }
   let discoveredManifest = null;
   let refreshInFlight = null;
   let lastStockFallbackRevision;
@@ -126,9 +210,10 @@ function createApp(config) {
     if (!auth.admin(bearer(req))) error("Admin authentication required", 401);
   }
   function projection(req, paired, source = catalog.read()) {
-    const games = publicGames(source.games);
+    const games = projectedGames(source);
     const envelope = paired ? storeProjection(games, config.origin) :
       guestStoreProjection(games, config.origin);
+    if (campaign) envelope.storeSafe = campaign.apply(envelope.storeSafe);
     const version = req.headers["x-kfc-native-layout"];
     const ids = new Set(productsForEditor(envelope.storeSafe).map(product => product.id));
     let revision;
@@ -142,17 +227,20 @@ function createApp(config) {
     } else if (version === "2") {
       const saved = state.read();
       const baseline = reconcileV1LayoutToCatalog(saved.layoutV1 || defaultLayout(), ids).layout;
+      const activeSource = activeLayoutSource(saved);
       let layout = baseline;
-      layoutSource = "v2-stock";
-      try {
-        const active = reconcileLayoutToCatalog(saved.layoutV2 || seedDraft(baseline), ids,
-          { preservePool: true }).layout;
-        layout = compileDraftToNativeV1(active, baseline, ids);
-      } catch (cause) {
-        layoutSource = "v1-fallback";
-        if (lastStockFallbackRevision !== saved.layoutV2Revision) {
-          console.warn(`Native Store v2 revision ${saved.layoutV2Revision} cannot fit stock views: ${cause.message}`);
-          lastStockFallbackRevision = saved.layoutV2Revision;
+      layoutSource = activeSource === "v1" ? "v1-published" : "v2-stock";
+      if (activeSource === "v2") {
+        try {
+          const active = reconcileLayoutToCatalog(saved.layoutV2 || seedDraft(baseline), ids,
+            { preservePool: true }).layout;
+          layout = compileDraftToNativeV1(active, baseline, ids);
+        } catch (cause) {
+          layoutSource = "v1-fallback";
+          if (lastStockFallbackRevision !== saved.layoutV2Revision) {
+            console.warn(`Native Store v2 revision ${saved.layoutV2Revision} cannot fit stock views: ${cause.message}`);
+            lastStockFallbackRevision = saved.layoutV2Revision;
+          }
         }
       }
       let safe = nativeV1Snapshot(envelope.storeSafe, layout);
@@ -193,6 +281,13 @@ function createApp(config) {
   function currentDraft(snapshot = state.read()) {
     return snapshot.layoutV2Draft || currentV2(snapshot);
   }
+  function activeLayoutSource(snapshot = state.read()) {
+    // Older state files predate the marker: choose their newer publication.
+    return snapshot.layoutActiveSource === "v1" ||
+      snapshot.layoutActiveSource === "v2" ? snapshot.layoutActiveSource :
+      (snapshot.layoutV1UpdatedAt && (!snapshot.layoutV2UpdatedAt ||
+        snapshot.layoutV1UpdatedAt > snapshot.layoutV2UpdatedAt) ? "v1" : "v2");
+  }
   function publishLayout(kind, expectedRevision, layout) {
     if (!Number.isInteger(expectedRevision) || expectedRevision < 0)
       error("A valid layout revision is required");
@@ -201,7 +296,7 @@ function createApp(config) {
     const revisionKey = v2 ? "layoutV2Revision" : "layoutV1Revision";
     const updatedKey = v2 ? "layoutV2UpdatedAt" : "layoutV1UpdatedAt";
     const historyKey = v2 ? "layoutV2History" : "layoutV1History";
-    return state.update(data => {
+    const published = state.update(data => {
       if (data[revisionKey] !== expectedRevision)
         error("Published layout changed; reload before publishing", 409);
       const previous = v2 ? currentV2(data) : currentV1(data);
@@ -211,8 +306,11 @@ function createApp(config) {
       data[layoutKey] = layout;
       data[revisionKey] += 1;
       data[updatedKey] = Date.now();
+      data.layoutActiveSource = kind;
       return { revision: data[revisionKey], updatedAt: data[updatedKey], layout };
     });
+    refreshCampaign();
+    return published;
   }
   function layoutHistory(kind) {
     const snapshot = state.read();
@@ -263,6 +361,7 @@ function createApp(config) {
         return { ...result.stats, published: false, deferred: true,
           revision: state.read().catalogRevision };
       catalog.write(next);
+      refreshArtwork();
       const revision = state.update(data => ++data.catalogRevision);
       return { ...result.stats, published: true, revision };
     })();
@@ -274,6 +373,7 @@ function createApp(config) {
     console.error("Initial package scan failed:", cause);
     return { error: cause.message };
   }) : Promise.resolve(null);
+  initialScan.then(refreshArtwork);
   const scanTimer = scanner ? setInterval(() => {
     refreshCatalog().catch(cause => console.error("Package scan failed:", cause));
   }, config.scan.intervalSeconds * 1000) : null;
@@ -333,7 +433,7 @@ function createApp(config) {
       if (!Number.isSafeInteger(page) || page < 1 || page > 2000 ||
           !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500)
         error("Invalid catalog page or limit");
-      const all = publicGames(catalog.read().games);
+      const all = projectedGames(catalog.read());
       const games = all.slice((page - 1) * pageSize, page * pageSize);
       return send(res, 200, { games, items: games, total: all.length, page, pageSize });
     }
@@ -384,17 +484,36 @@ function createApp(config) {
           "no-store" : "public, max-age=3600" });
       return fs.createReadStream(media.full).pipe(res);
     }
+    const enrichedMatch = /^\/api\/enriched-art\/([a-f0-9]{64}-(?:512x512|1920x1080)\.png)$/.exec(route);
+    if (enrichedMatch && method === "GET" && enrichment) {
+      const bytes = await enrichment.image(enrichedMatch[1]);
+      if (!bytes) error("Artwork not found", 404);
+      res.writeHead(200, { "Content-Type": "image/png", "Content-Length": bytes.length,
+        "Cache-Control": "public, max-age=31536000, immutable" });
+      return res.end(bytes);
+    }
+    const campaignMatch = /^\/api\/campaign-art\/([A-Za-z0-9._-]+\.png)$/.exec(route);
+    if (campaignMatch && method === "GET" && campaign) {
+      const bytes = await campaign.image(campaignMatch[1]);
+      if (!bytes) error("Artwork not found", 404);
+      res.writeHead(200, { "Content-Type": "image/png", "Content-Length": bytes.length,
+        "Cache-Control": "public, max-age=31536000, immutable" });
+      return res.end(bytes);
+    }
+    const adminAsset = /^\/admin\/assets\/([A-Za-z0-9._-]+\.(?:js|css))$/.exec(route);
     if (method === "GET" &&
-        ["/admin", "/admin/admin.js", "/admin/admin.css"].includes(route)) {
-      const name = route === "/admin" ? "admin.html" : path.basename(route);
+        (route === "/admin" || route === "/admin/" || adminAsset)) {
+      const name = adminAsset ? path.join("assets", adminAsset[1]) : "index.html";
       const file = path.resolve(__dirname, "../web", name);
-      const contents = fs.readFileSync(file);
-      res.writeHead(200, { "Content-Type": name.endsWith(".html") ?
-        "text/html; charset=utf-8" : name.endsWith(".js") ?
-          "text/javascript; charset=utf-8" : "text/css; charset=utf-8",
-        "Content-Length": contents.length,
-        "Cache-Control": "no-store", "X-Frame-Options": "DENY",
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'" });
+      let contents;
+      try { contents = fs.readFileSync(file); }
+      catch { error("Admin page asset not found", 404); }
+      const type = name.endsWith(".html") ? "text/html; charset=utf-8" :
+        name.endsWith(".js") ? "text/javascript; charset=utf-8" : "text/css; charset=utf-8";
+      res.writeHead(200, { "Content-Type": type, "Content-Length": contents.length,
+        "Cache-Control": adminAsset ? "public, max-age=31536000, immutable" : "no-store",
+        "X-Frame-Options": "DENY",
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'" });
       return res.end(contents);
     }
     if (route.startsWith("/api/admin/")) return adminRoutes(req, res, route, method);
@@ -436,6 +555,7 @@ function createApp(config) {
       if (proposed.packages.size)
         projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
       catalog.write(next);
+      refreshArtwork();
       const revision = state.update(data => {
         if (scanner) data.catalogOverrides = overrides;
         return ++data.catalogRevision;
@@ -473,6 +593,7 @@ function createApp(config) {
       if (proposed.packages.size)
         projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
       catalog.write(next);
+      refreshArtwork();
       const revision = state.update(data => {
         data.packageOverrides = allOverrides;
         return ++data.catalogRevision;
@@ -515,19 +636,30 @@ function createApp(config) {
     }
     const storeSafe = catalog.read().packages.size ?
       projection({ headers: {} }, true).envelope.storeSafe : null;
-    const products = storeSafe ? productsForEditor(storeSafe) : [];
+    const packageIds = new Map([...catalog.read().packages.keys()].map(id =>
+      [syntheticProductId(id, "package-product"), id]));
+    const localArt = url => typeof url === "string" &&
+      url.startsWith(`${config.origin}/`) ? url.slice(config.origin.length) : url;
+    const products = storeSafe ? productsForEditor(storeSafe).map(product => ({
+      ...product, packageId: packageIds.get(product.id) || null,
+      coverUrl: localArt(product.coverUrl), heroUrl: localArt(product.heroUrl),
+      campaignUrl: localArt(product.campaignUrl), tileUrl: localArt(product.tileUrl)
+    })) : [];
     const ids = new Set(products.map(product => product.id));
     const baseline = () => reconcileV1LayoutToCatalog(currentV1(), ids).layout;
     function compatibleDraft(layout) {
       try {
         const compiled = compileDraftToNativeV1(layout, baseline(), ids);
         const snapshot = storeSafe ? nativeV1Snapshot(storeSafe, compiled) : null;
-        return { nativeCompatibility: { supported: !storeSafe || !!snapshot,
+        const supported = !storeSafe || !!snapshot;
+        return { nativeCompatibility: { supported,
           reason: !storeSafe || snapshot ? "Fits the current Store views." :
             "Layout exceeds the native Store limit." },
+        nativeSupported: supported, v2TransportSupported: supported,
         bytes: snapshot ? Buffer.byteLength(JSON.stringify(snapshot)) : null };
       } catch (cause) {
         return { nativeCompatibility: { supported: false, reason: cause.message },
+          nativeSupported: false, v2TransportSupported: false,
           bytes: null };
       }
     }
@@ -539,10 +671,24 @@ function createApp(config) {
             413 : 409);
     }
     if (route === "/api/admin/native-store/layout" && method === "GET") {
-      const layout = currentV1();
-      return send(res, 200, { revision: state.read().layoutV1Revision, layout,
+      const current = reconcileV1LayoutToCatalog(currentV1(), ids);
+      // The compatibility layout is not necessarily what ShellUI receives:
+      // a published flexible draft may currently own these stock Store slots.
+      // Resolve the editor's live canvas through the same projection path as
+      // the console, while keeping the V1 layout/revision fields unchanged.
+      const live = storeSafe ? projection({ headers:
+        { "x-kfc-native-layout": "2" } }, true) : null;
+      const activeLayout = live?.envelope.storeSafe.nativeStoreLayout || current.layout;
+      return send(res, 200, { revision: state.read().layoutV1Revision,
+        layout: current.layout, missingProductIds: current.missingProductIds,
         updatedAt: state.read().layoutV1UpdatedAt || null,
-        products, defaults: defaultLayout(), tabs: previewLayout(layout, products) });
+        activeSource: activeLayoutSource(),
+        activeLayout,
+        activeLayoutSource: live?.layoutSource || "v1-published",
+        products, defaults: defaultLayout(),
+        tabs: storeSafe ? previewNativeLayout(activeLayout,
+          live.envelope.storeSafe, products, config.origin) :
+          previewLayout(current.layout, products) });
     }
     if (route === "/api/admin/native-store/layout/history" && method === "GET")
       return send(res, 200, layoutHistory("v1"));
@@ -550,7 +696,8 @@ function createApp(config) {
       const layout = validateLayout((await body(req)).layout, ids);
       const snapshot = storeSafe ? nativeV1Snapshot(storeSafe, layout) : null;
       if (storeSafe && !snapshot) error("Layout exceeds the native Store limit", 413);
-      return send(res, 200, { tabs: previewLayout(layout, products) });
+      return send(res, 200, { tabs: storeSafe ? previewNativeLayout(layout, snapshot,
+        products, config.origin) : previewLayout(layout, products) });
     }
     if (route === "/api/admin/native-store/layout/rollback" && method === "POST") {
       const input = await body(req);
@@ -569,11 +716,12 @@ function createApp(config) {
     }
     if (route === "/api/admin/native-store/layout-v2/active" && method === "GET") {
       const layout = currentV2();
+      const live = reconcileLayoutToCatalog(layout, ids);
       return send(res, 200, { revision: state.read().layoutV2Revision,
         updatedAt: state.read().layoutV2UpdatedAt || null,
-        layout, products, tabs: previewDraft(layout, products),
-        missingProductIds: reconcileLayoutToCatalog(layout, ids).missingProductIds,
-        ...compatibleDraft(layout) });
+        layout, products, tabs: previewDraft(live.layout, products),
+        missingProductIds: live.missingProductIds,
+        ...compatibleDraft(live.layout) });
     }
     if (route === "/api/admin/native-store/layout-v2/active/history" && method === "GET")
       return send(res, 200, layoutHistory("v2"));
@@ -622,7 +770,8 @@ function createApp(config) {
     }
     if (route === "/api/admin/native-store/layout-v2/active/rollback" && method === "POST") {
       const input = await body(req);
-      const layout = validateDraft(previousLayout("v2", input.sourceRevision), ids);
+      const layout = reconcileLayoutToCatalog(
+        previousLayout("v2", input.sourceRevision), ids).layout;
       requireCompatibleDraft(layout);
       const saved = publishLayout("v2", input.activeRevision, layout);
       return send(res, 200, { ...saved, tabs: previewDraft(layout, products) });

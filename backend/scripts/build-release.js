@@ -12,8 +12,10 @@ const name = `native-store-public-v${version}`;
 const outputDirectory = path.resolve(root, "../../releases");
 const output = path.join(outputDirectory, `${name}.tar.gz`);
 const allowlist = [".gitignore", "README.md", "NOTICE.md", "LICENSE",
-  "package.json", "config.example.json", "catalog.example.json",
-  "src", "web", "docs/screenshots", "scripts/check-release.js",
+  "package.json", "package-lock.json", "config.example.json", "catalog.example.json",
+  "src", "web", "admin-app/package.json", "admin-app/package-lock.json",
+  "admin-app/tsconfig.json", "admin-app/vite.config.ts",
+  "admin-app/index.html", "admin-app/src", "docs/screenshots", "scripts/check-release.js",
   "scripts/build-release.js"];
 const forbiddenExtensions = new Set([".pkg", ".elf", ".self", ".sprx", ".pfs"]);
 

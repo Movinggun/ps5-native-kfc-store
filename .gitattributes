@@ -1,0 +1,2 @@
+# Keep manifest hashes stable across Windows and Linux checkouts.
+client/** text=auto eol=lf

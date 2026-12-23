@@ -156,6 +156,8 @@ struct Status {
     State state = State::idle;
     std::string job_id;
     std::string package_id;
+    // Store-safe synthetic ID for the job represented by this status.
+    std::string store_product_id;
     JobStatus backend;
     HelperStatus helper;
     bool helper_matches = false;
@@ -198,6 +200,9 @@ private:
     std::vector<ProductSelection> selections_;
     State state_ = State::idle;
     bool in_flight_ = false;
+    // Only a lost helper reply may be reconciled from later exact native
+    // status. A received reply with a different content ID must stay gated.
+    bool awaiting_lost_reply_reconciliation_ = false;
     struct CompletedBase {
         std::string product_id;
         std::string title_id;

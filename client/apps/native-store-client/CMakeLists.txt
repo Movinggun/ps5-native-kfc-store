@@ -100,7 +100,18 @@ target_link_libraries(HomebrewTab PRIVATE
   onion_platform
   kernel_sys)
 
-# Diagnostics are intentionally absent from the public native Store profile.
+# The public release must say which remote-injection operation stalled before
+# the loader times out. These link-time observers leave OnionHEN's pinned
+# injector untouched and only affect this launcher, never the ShellUI module.
+if(HOMEBREW_TAB_STORE_PUBLIC_BUILD)
+  target_sources(HomebrewTab PRIVATE source/launcher/injection_trace.c)
+  foreach(_trace_symbol IN ITEMS inject_elf pt_attach elfldr_load pt_mmap
+      pt_copyin pt_mprotect pt_msync pt_call2 pt_detach waitpid)
+    target_link_options(HomebrewTab PRIVATE "LINKER:--wrap=${_trace_symbol}")
+  endforeach()
+endif()
+
+# Standalone diagnostic executables are absent from the public Store profile.
 if(NOT HOMEBREW_TAB_STORE_PUBLIC_BUILD)
 # Independent, read-only diagnostic for the OnionHEN ready-marker gate. It
 # never links the injector or embeds HomebrewTabShell.

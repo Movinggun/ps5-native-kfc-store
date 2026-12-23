@@ -12,19 +12,20 @@ console firmware are included or distributed. Supply only content you are
 authorized to use.** The screenshots below are captures of the interface and
 contain illustrative cover art; they are not media supplied for hosting.
 
-This is a **v0.1.3 preview**. The client has been observed on firmware
-**13.20** only; other firmware versions are unverified.
-
-**Live test warning (23 December 2026):** The v0.1.3 release ELF stopped
-ShellUI responding during injection on a test console. A reboot restored it.
-The public backend passed host checks, but this ELF has not passed a console
-test. Please wait for a corrected release before loading it.
+This is a **v0.1.4 preview**. The public backend and corrected client have
+been tested together on one PS5 running firmware **13.20**. Two queued base
+game installs completed, and Store navigation remained responsive. Other
+firmware versions remain unverified.
 
 Youtube Demo: https://www.youtube.com/watch?v=fvehGI8kflM
 
 ![Latest tab in the original PlayStation Store](backend/docs/screenshots/latest.png)
 
 ![PS5 games in the original PlayStation Store](backend/docs/screenshots/ps5-games.png)
+
+![Visual editor for the self-hosted Store layout](backend/docs/screenshots/admin-layout.png)
+
+![Visual editor preview of the PS5 games shelf](backend/docs/screenshots/admin-ps5-games.png)
 
 ## What it does
 
@@ -55,7 +56,7 @@ Youtube Demo: https://www.youtube.com/watch?v=fvehGI8kflM
 2. Start the backend and open its `/admin` page to edit the Store layout.
 3. Put the backend's `publicOrigin` on one line in
    `/data/kfcstore/server-origin.txt` on the PS5. Load `NativeStore.elf` from
-   a **matching release if one is available**; otherwise build the
+   a matching release; alternatively build the
    [client source](client/README.md) and load that ELF. The compiled ELF is a
    separate release asset, never part of the backend source archive. Wait
    about 20–30 seconds for the console helper to fetch the catalog before
@@ -69,7 +70,10 @@ configuration, console access, and administrator controls. The
 ## Source, license, and credits
 
 The project source is released under [GPL-3.0](LICENSE). The backend uses
-Node.js standard library modules. The companion client is built with the
+Node.js and [sharp](https://sharp.pixelplumbing.com/); its administrator page
+uses [React](https://react.dev/), [Lucide](https://lucide.dev/),
+[TypeScript](https://www.typescriptlang.org/), and [Vite](https://vite.dev/).
+The companion client is built with the
 [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk),
 [OnionHEN](https://github.com/aydencharles/onionHEN),
 [Jansson](https://github.com/akheron/jansson),

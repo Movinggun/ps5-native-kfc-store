@@ -11,6 +11,7 @@ function createState(dataDirectory) {
     catalogRevision: 0, catalogOverrides: {}, packageOverrides: {},
     layoutV1: null, layoutV2: null, layoutV1Revision: 0, layoutV2Revision: 0,
     layoutV1UpdatedAt: null, layoutV2UpdatedAt: null,
+    layoutActiveSource: null,
     layoutV1History: [], layoutV2History: [],
     layoutV2Draft: null, layoutV2DraftRevision: 0, layoutV2DraftUpdatedAt: null };
   if (fs.existsSync(file)) {

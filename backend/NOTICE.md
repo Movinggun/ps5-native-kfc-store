@@ -1,7 +1,14 @@
 # Credits and third-party notices
 
-This standalone backend uses Node.js standard library modules only. Its
-`store-ems-projection.js`, `store-projection.js`, `native-store-layout.js`, and
+This standalone backend uses Node.js and [sharp](https://sharp.pixelplumbing.com/)
+for verified image decoding and local cover/hero variants. Sharp is licensed
+under Apache-2.0; its packaged native dependencies carry their own notices.
+The administrator page uses [React](https://react.dev/) and React DOM (MIT)
+and [Lucide React](https://lucide.dev/) (ISC). Its source is built with
+[Vite](https://vite.dev/) (MIT), [TypeScript](https://www.typescriptlang.org/)
+(Apache-2.0), and the Vite React plugin (MIT). The source archive includes
+the admin source and compiled web assets, but no game images or PKGs.
+The `store-ems-projection.js`, `store-projection.js`, `native-store-layout.js`, and
 `native-store-layout-v2.js` modules were extracted from the KFC Shop server in
 the same workspace. The project source is distributed under GPL-3.0 in
 `LICENSE`.

@@ -87,11 +87,168 @@
   var dispatchingAttempts = 0;
   var dispatchingShown = false;
   var dispatchingRefreshes = 0;
+  var lateArmNonce = '';
+  var lateArmTimer = null;
+  var lateArmWatchdog = null;
+  var lateArmController = null;
+  var lateArmInFlight = false;
+  var lateArmRequestId = 0;
+  var lateArmGeneration = 0;
+  var lateArmOpenRequests = 0;
+  var lateArmPolls = 0;
+  var lateArmAccepted = 0;
+  var lateArmReplayOutcome = 9;
 
   function own(object, key) {
     return Reflect.apply(Object.prototype.hasOwnProperty, object, [key]);
   }
   function bump(value) { return value < 65535 ? value + 1 : 65535; }
+  function stopLateArm() {
+    ++lateArmGeneration;
+    ++lateArmRequestId;
+    if (lateArmTimer !== null && typeof root.clearTimeout === 'function')
+      root.clearTimeout(lateArmTimer);
+    if (lateArmWatchdog !== null && typeof root.clearTimeout === 'function')
+      root.clearTimeout(lateArmWatchdog);
+    lateArmTimer = null;
+    lateArmWatchdog = null;
+    if (lateArmController) try { lateArmController.abort(); } catch (_) {}
+    lateArmController = null;
+    lateArmInFlight = false;
+    lateArmNonce = '';
+  }
+  function scheduleLateArm(delay) {
+    if (!lateArmNonce || lateArmTimer !== null ||
+        typeof root.setTimeout !== 'function') return;
+    lateArmTimer = root.setTimeout(function () {
+      lateArmTimer = null;
+      pollLateArm();
+    }, delay);
+  }
+  function replayLateArm() {
+    if (state === 'ready' || state === 'captured') {
+      stopLateArm();
+      return;
+    }
+    if (state !== 'armed') {
+      stopLateArm();
+      return;
+    }
+    var bgs = root.__kfcStoreBgsAdapterV1;
+    if (bgs && typeof bgs.replayInstallObserver === 'function') {
+      try {
+        var outcome = bgs.replayInstallObserver();
+        if (typeof outcome === 'number' && Math.floor(outcome) === outcome &&
+            outcome >= 0 && outcome <= 4) lateArmReplayOutcome = outcome;
+      } catch (_) { errors = bump(errors); }
+    }
+    if (state === 'ready' || state === 'captured') stopLateArm();
+    else scheduleLateArm(250);
+  }
+  function pollLateArm() {
+    if (!lateArmNonce) return;
+    if (state !== 'idle') {
+      replayLateArm();
+      return;
+    }
+    if (lateArmInFlight || lateArmOpenRequests >= 2 ||
+        typeof root.fetch !== 'function') return;
+    lateArmInFlight = true;
+    lateArmPolls = bump(lateArmPolls);
+    var generation = lateArmGeneration;
+    var requestId = ++lateArmRequestId;
+    var open = false;
+    var timedOut = false;
+    function current() {
+      return generation === lateArmGeneration &&
+        requestId === lateArmRequestId && !!lateArmNonce;
+    }
+    function settled() {
+      if (open) {
+        open = false;
+        if (lateArmOpenRequests > 0) --lateArmOpenRequests;
+      }
+      if (!current() || !lateArmInFlight) return false;
+      if (lateArmWatchdog !== null && typeof root.clearTimeout === 'function')
+        root.clearTimeout(lateArmWatchdog);
+      lateArmWatchdog = null;
+      lateArmController = null;
+      lateArmInFlight = false;
+      return true;
+    }
+    try {
+      var options = {method: 'GET', credentials: 'omit', cache: 'no-store'};
+      if (typeof root.AbortController === 'function') {
+        lateArmController = new root.AbortController();
+        options.signal = lateArmController.signal;
+      }
+      var response = root.fetch(
+        'http://127.0.0.1:19182/kfc-store-account/v1/' + lateArmNonce,
+        options);
+      if (!response || typeof response.then !== 'function')
+        throw new Error('install-arm-fetch');
+      open = true;
+      ++lateArmOpenRequests;
+      if (typeof root.setTimeout === 'function')
+        lateArmWatchdog = root.setTimeout(function () {
+          if (!current() || !lateArmInFlight) return;
+          lateArmWatchdog = null;
+          timedOut = true;
+          ++lateArmRequestId;
+          lateArmInFlight = false;
+          var controller = lateArmController;
+          lateArmController = null;
+          if (controller) try { controller.abort(); } catch (_) {}
+          if (lateArmOpenRequests < 2) scheduleLateArm(750);
+        }, 2500);
+      response.then(function (value) {
+        if (!current()) return null;
+        if (!value || value.status !== 200 ||
+            typeof value.json !== 'function')
+          throw new Error('install-arm-response');
+        return value.json();
+      }).then(function (value) {
+        if (!settled()) return;
+        var arm = value && value.installArm;
+        var account = value && value.account;
+        if (!value || value.v !== 1 || !account ||
+            account.state !== 'signed_in' || !arm || arm.v !== 1 ||
+            !epochPattern.test(arm.epochHex) ||
+            !capabilityPattern.test(arm.capability) ||
+            !Array.isArray(arm.productIds)) {
+          scheduleLateArm(350);
+          return;
+        }
+        if (!armShapeAndNativeConfirmation({
+            shapeAndNativeConfirmationVerified: true,
+            capability: arm.capability, epochHex: arm.epochHex,
+            productIds: arm.productIds}) ||
+            !setStatusNonce(lateArmNonce)) {
+          errors = bump(errors);
+          stopLateArm();
+          return;
+        }
+        lateArmAccepted = bump(lateArmAccepted);
+        replayLateArm();
+      }, function () {
+        if (settled() && !timedOut) scheduleLateArm(750);
+      });
+    } catch (_) {
+      errors = bump(errors);
+      if (settled()) scheduleLateArm(750);
+    }
+  }
+  function startLateArm(nonce) {
+    if (!capabilityPattern.test(nonce) || state === 'stopped') return false;
+    if (state === 'ready') return true;
+    if (lateArmNonce && lateArmNonce !== nonce) stopLateArm();
+    lateArmNonce = nonce;
+    if (state === 'armed' || state === 'captured') {
+      if (!statusNonce) setStatusNonce(nonce);
+      replayLateArm();
+    } else if (state === 'idle') scheduleLateArm(0);
+    return true;
+  }
   function nextPressSequence() {
     // The Store can create a new JS realm without restarting the native
     // helper. A local counter would then replay 1 against its live channel.
@@ -1223,6 +1380,7 @@
     if (state === 'armed') state = 'entry_missed';
   }
   function uninstall() {
+    stopLateArm();
     if (table && factoryShim && table[524] === factoryShim)
       try { table[524] = priorFactory; } catch (_) { errors = bump(errors); }
     if (actionExport && executeShim &&
@@ -1324,6 +1482,10 @@
             statusInFlight: statusInFlight,
             statusTimerArmed: statusTimer !== null,
             statusNonceReady: !!statusNonce,
+            lateArmPolls: lateArmPolls,
+            lateArmAccepted: lateArmAccepted,
+            lateArmReplayOutcome: lateArmReplayOutcome,
+            lateArmInFlight: lateArmInFlight,
             pending: !!pendingProduct,
             rejectedProduct: !!rejectedProduct,
             reinstallableProductIds: reinstallableProducts.slice(0),
@@ -1336,6 +1498,7 @@
                 captureShapeLoader: captureShapeLoader,
                 finishBundle: finishBundle, uninstall: uninstall,
                 setStatusNonce: setStatusNonce,
+                startLateArm: startLateArm,
                 resumeStatusPoll: resumeStatusPoll,
                 replaceCommittedCatalog: replaceCommittedCatalog,
                 status: status};

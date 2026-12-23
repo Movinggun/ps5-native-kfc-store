@@ -52,8 +52,12 @@ The helper uses a private copy at
 `/user/data/KfcStoreRuntime/server-origin.txt`. The ShellUI component creates
 that file on first launch and refuses to overwrite a different value. If a
 console was previously paired with another server, remove the old
-`KfcStoreRuntime` selection through an administrator-controlled maintenance
-step before switching origins. Keep the selected server and the server's
+`KfcStoreRuntime` selection before switching origins. Reboot and leave this
+client unloaded, then use FTP to rename both `/data/KfcStoreRuntime` and
+`/data/kfcstore` to dated backups. Create the new origin file, load the ELF,
+and keep the backups until the new server works. To return to the old server,
+reboot, move the new directories aside, and restore both backup names. Keep
+the selected server and the server's
 `publicOrigin` in sync.
 
 The public build keeps the PS5 keyboard adapter for Store Search, but it does

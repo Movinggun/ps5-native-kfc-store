@@ -4,6 +4,7 @@ const fsp = require("node:fs/promises");
 const path = require("node:path");
 const { inspectPkg, walkPkgs } = require("./pkg");
 const { mediaRef, packageId, verifyInside } = require("./catalog");
+const { compareCatalogPackages } = require("./catalog-order");
 
 const MAX_PACKAGES = 1000;
 const CONTENT_ID = /^[\x21-\x7e]{17,47}$/;
@@ -85,17 +86,15 @@ async function manifestFrom(entries, metadataDirectory) {
   }
   const games = [];
   for (const [id, items] of grouped) {
-    items.sort((a, b) => {
-      const priority = { base: 0, update: 1, dlc: 2 };
-      return priority[a.record.type] - priority[b.record.type] ||
-        String(b.record.version).localeCompare(String(a.record.version), undefined,
-          { numeric: true }) || a.record.id.localeCompare(b.record.id);
-    });
-    const representative = items[0];
-    const cover = items.find(item => artRef(item, "cover"));
-    const hero = items.find(item => artRef(item, "hero"));
+    items.sort((a, b) => compareCatalogPackages(a.record, b.record));
+    const representative = items.find(item => item.record.type === "base") || items[0];
+    const cover = items.find(item => item.record.type === "base" && artRef(item, "cover")) ||
+      items.find(item => artRef(item, "cover"));
+    const hero = artRef(representative, "hero") ? representative :
+      items.find(item => artRef(item, "hero"));
     const game = { id, title: representative.record.title,
-      platform: representative.record.platform,
+      platform: items.some(item => item.record.platform === "PS5") ?
+        "PS5" : representative.record.platform,
       packages: items.map(item => item.record) };
     if (representative.pkg.description)
       game.description = String(representative.pkg.description).slice(0, 700);

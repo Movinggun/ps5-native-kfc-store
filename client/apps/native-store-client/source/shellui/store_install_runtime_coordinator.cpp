@@ -453,6 +453,15 @@ void StoreInstallRuntimeCoordinator::run_dispatch() noexcept {
       consecutive_unpropagated_baselines = 0;
       return;
     }
+    if (bridge_.pending_reconciliation() &&
+        reply.result == StoreResidentResult::ready && reply.ready &&
+        reply.install_enabled && reply.state == "uncertain" &&
+        reply.product_id == active_product_id_) {
+      // The helper knows which job is uncertain, but has not yet observed
+      // fresh native activity. Keep polling without resubmitting KFCQI.
+      consecutive_unpropagated_baselines = 0;
+      return;
+    }
     // A newly accepted KFCQI can precede KFCQS's transition from the last
     // proven baseline (idle or a previous completed/failed job). The old
     // baseline is not proof of this job's outcome, but it is safe to wait
@@ -813,12 +822,13 @@ void StoreInstallRuntimeCoordinator::run_dispatch() noexcept {
         active_console_id_.clear();
         terminal_at_ = {};
       }
-      else {
+      else if (outcome != StoreInstallOutcome::uncertain) {
         queue_frozen_ = true;
         manual_reconciliation_required_.store(true,
                                               std::memory_order_release);
       }
       if (outcome != StoreInstallOutcome::accepted &&
+          outcome != StoreInstallOutcome::uncertain &&
           status_.state() == StoreInstallUiState::uncertain) {
         queue_frozen_ = true;
         manual_reconciliation_required_.store(true,

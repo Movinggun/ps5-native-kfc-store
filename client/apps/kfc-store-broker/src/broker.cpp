@@ -159,6 +159,7 @@ void Broker::clear_session() {
         package_id_.clear();
         content_id_.clear();
         state_ = State::idle;
+        awaiting_lost_reply_reconciliation_ = false;
     }
 }
 
@@ -206,7 +207,7 @@ InstallResult Broker::install_product(std::string_view store_product_id) {
         return {State::package_unavailable, {}};
     const std::string package_id = found->package_id;
     const InstallResult result = install(package_id);
-    if (result.state == State::accepted) {
+    if (result.state == State::accepted || result.state == State::uncertain) {
         active_store_product_id_ = store_product_id;
         completed_base_.erase(std::remove_if(completed_base_.begin(),
             completed_base_.end(), [store_product_id](const CompletedBase &item) {
@@ -226,6 +227,7 @@ InstallResult Broker::install(std::string_view requested) {
     if (!package_id_valid(requested)) return {State::invalid_id, {}};
     if (origin_.empty() || bearer_.empty()) return {State::not_signed_in, {}};
     if (in_flight_) return {State::busy, job_id_};
+    awaiting_lost_reply_reconciliation_ = false;
     active_store_product_id_.clear();
     active_title_id_.clear();
     active_platform_.clear();
@@ -269,7 +271,7 @@ InstallResult Broker::install(std::string_view requested) {
     // The helper reports the ID returned by AppInstUtil, which can differ
     // from the expected catalog ID. Never switch the completion target to an
     // unrelated ID. A submitted request cannot safely be retried or canceled
-    // here, so preserve it as uncertain for manual reconciliation.
+    // here. Only a lost reply may later be reconciled from native status.
     content_id_ = found.package.content_id;
     if (base_identity_valid(found.package)) {
         active_title_id_ = found.package.title_id;
@@ -279,14 +281,30 @@ InstallResult Broker::install(std::string_view requested) {
     state_ = helper.delivery == HelperDelivery::replied &&
                      !content_id_.empty() && helper.content_id == content_id_
                  ? State::accepted : State::uncertain;
+    awaiting_lost_reply_reconciliation_ =
+        helper.delivery == HelperDelivery::response_lost;
     in_flight_ = true;
     return {state_, job_id_};
 }
 
 void Broker::observe_helper_status(const HelperStatus &helper) {
-    if (!in_flight_ || state_ != State::accepted || !helper.available ||
+    if (!in_flight_ ||
+        (state_ != State::accepted && state_ != State::uncertain) ||
+        !helper.available ||
         helper.content_id != content_id_ || content_id_.empty())
         return;
+    if (state_ == State::uncertain) {
+        if (!awaiting_lost_reply_reconciliation_) return;
+        // A completed status can be left over from a prior install of the
+        // same title. Require a fresh active observation after this KFCQI
+        // before any terminal state can resolve its lost reply.
+        if (helper.active && helper.error_code == 0 &&
+            helper.phase != "error") {
+            state_ = State::accepted;
+            awaiting_lost_reply_reconciliation_ = false;
+        }
+        return;
+    }
     // Native errors can arrive with an active/nonterminal phase. The exact
     // content-ID match above still gates every terminal decision.
     if (helper.error_code != 0 || helper.phase == "error")
@@ -370,6 +388,7 @@ Status Broker::status() {
     out.state = state_;
     out.job_id = job_id_;
     out.package_id = package_id_;
+    out.store_product_id = active_store_product_id_;
     if (job_id_.empty()) return out;
     if (!origin_.empty() && !bearer_.empty())
         out.backend = backend_.job_status(origin_, bearer_, job_id_);

@@ -25,8 +25,8 @@ enum class StoreInstallUiState : unsigned {
 // Native-only presentation and reconciliation for a single Store press.
 // KFCQS is read on the worker; only fixed state names and a synthetic Store
 // product ID may enter JavaScript. A backend HTTP transfer is never accepted
-// as native completion. An uncertain KFCQI result remains pending for manual
-// reconciliation, even if a later status happens to be terminal.
+// as native completion. An uncertain KFCQI result stays pending until an
+// exact-product accepted native status precedes a matching terminal status.
 class StoreInstallStatusModel final {
 public:
   void activated(const StoreInstallBridge &bridge,

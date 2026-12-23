@@ -130,6 +130,8 @@ function createInstalls(state, catalog, config) {
     if (!["queued", "downloading"].includes(row.phase)) bad("Install cannot be canceled", 409);
     const result = state.update(data => {
       data.jobs[id].phase = "canceled";
+      data.jobs[id].stalled = false;
+      data.jobs[id].error = "";
       return view(data.jobs[id]);
     });
     for (const response of active.get(id) || []) response.destroy();

@@ -9,11 +9,13 @@ const { loadConfig } = require("./config");
 const { createState } = require("./state");
 const { createCatalog, verifyInside } = require("./catalog");
 const { createCatalogScanner } = require("./catalog-scan");
+const { createCatalogWatcher } = require("./catalog-watch");
 const { createArtworkEnrichment } = require("./artwork-enrichment");
 const { resolveOfficialArt } = require("./official-art-resolver");
 const { createCampaignArt } = require("./campaign-art");
 const { createAutoCampaignArt } = require("./auto-campaign-art");
 const { applyScanOverrides } = require("./catalog-overrides");
+const { isAdditiveCatalogChange } = require("./catalog-publish");
 const { createAuth } = require("./auth");
 const { inspectDirectory, checkOrigin } = require("./setup");
 const { createInstalls } = require("./installs");
@@ -215,6 +217,7 @@ function createApp(config) {
   let discoveredManifest = null;
   let refreshInFlight = null;
   let lastStockFallbackRevision;
+  let catalogWatcher = null;
 
   function requireConsole(req, permission = "catalog.read") {
     const user = auth.authenticate(bearer(req), permission);
@@ -361,6 +364,7 @@ function createApp(config) {
     if (refreshInFlight) return refreshInFlight;
     refreshInFlight = (async () => {
       const result = await scanner.scan({ force });
+      catalogWatcher?.observe(result.stats);
       // The scanner carries forward prior records from unavailable folders,
       // unreadable subfolders, and packages still settling. Publish ready
       // additions from healthy folders without dropping those records.
@@ -372,7 +376,8 @@ function createApp(config) {
       const proposed = catalog.compile(next);
       if (proposed.packages.size)
         projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
-      if (activeTransfers())
+      if (activeTransfers() &&
+          !isAdditiveCatalogChange(catalog.read(), proposed))
         return { ...result.stats, published: false, deferred: true,
           revision: state.read().catalogRevision };
       catalog.write(next);
@@ -384,12 +389,17 @@ function createApp(config) {
     finally { refreshInFlight = null; }
   }
 
+  catalogWatcher = scanner ? createCatalogWatcher(config, () => refreshCatalog()) : null;
+  const watchReady = catalogWatcher?.start().catch(cause =>
+    console.warn("Catalog watcher startup failed; periodic scans remain active:", cause));
   const initialScan = scanner ? refreshCatalog().catch(cause => {
     console.error("Initial package scan failed:", cause);
     return { error: cause.message };
   }) : Promise.resolve(null);
   initialScan.then(refreshArtwork);
   const scanTimer = scanner ? setInterval(() => {
+    catalogWatcher?.resync().catch(cause =>
+      console.warn("Catalog watcher resync failed:", cause));
     refreshCatalog().catch(cause => console.error("Package scan failed:", cause));
   }, config.scan.intervalSeconds * 1000) : null;
   scanTimer?.unref?.();
@@ -402,7 +412,7 @@ function createApp(config) {
     if (route === "/api/health" && method === "GET")
       return send(res, 200, { ok: true, games: catalog.read().games.length,
         packages: catalog.read().packages.size,
-        ...(scanner ? { scan: scanner.status() } : {}) });
+        ...(scanner ? { scan: scanner.status(), watcher: catalogWatcher.status() } : {}) });
     if (route === "/api/admin/login" && method === "POST") {
       if (url.search) error("Admin login takes no query");
       if (!String(req.headers["content-type"] || "").startsWith("application/json"))
@@ -588,6 +598,7 @@ function createApp(config) {
     if (route === "/api/admin/scan" && method === "GET") {
       if (!scanner) error("Automatic package scanning is disabled", 409);
       return send(res, 200, { ...scanner.status(),
+        watcher: catalogWatcher.status(),
         catalogRevision: state.read().catalogRevision });
     }
     if (route === "/api/admin/scan" && method === "POST") {
@@ -858,8 +869,12 @@ function createApp(config) {
         cause.message : "Internal server error" });
     });
   });
-  server.on("close", () => { if (scanTimer) clearInterval(scanTimer); });
-  return { server, state, catalog, auth, installs, scanner, initialScan, refreshCatalog };
+  server.on("close", () => {
+    if (scanTimer) clearInterval(scanTimer);
+    catalogWatcher?.close();
+  });
+  return { server, state, catalog, auth, installs, scanner, initialScan,
+    watchReady, catalogWatcher, refreshCatalog };
 }
 
 function startConfigured(config = loadConfig()) {

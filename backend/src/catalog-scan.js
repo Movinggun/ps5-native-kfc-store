@@ -165,15 +165,21 @@ function createCatalogScanner(config, seedManifest = null) {
   let current = null;
   let last = { status: "idle", total: 0, indexed: 0, pending: 0, skipped: 0,
     errors: 0, unavailableRoots: 0, unreadableDirectories: 0,
-    packageCount: 0, gameCount: 0, truncated: 0,
+    packageCount: 0, gameCount: 0, truncated: 0, nextPendingAt: null,
     startedAt: null, finishedAt: null, error: "" };
 
   async function run(force) {
     const stats = { ...last, status: "scanning", total: 0, indexed: 0,
       pending: 0, skipped: 0, errors: 0, unavailableRoots: 0,
-      unreadableDirectories: 0, truncated: 0, startedAt: new Date().toISOString(),
+      unreadableDirectories: 0, truncated: 0, nextPendingAt: null,
+      startedAt: new Date().toISOString(),
       finishedAt: null, error: "" };
     last = stats;
+    function retryPendingAt(time) {
+      const due = Math.max(Date.now() + 1, time);
+      stats.nextPendingAt = stats.nextPendingAt === null ? due :
+        Math.min(stats.nextPendingAt, due);
+    }
     await fsp.mkdir(generatedArt, { recursive: true });
     const next = new Map();
     for (const { directory, root } of roots) {
@@ -216,6 +222,7 @@ function createCatalogScanner(config, seedManifest = null) {
           if (Date.now() - stat.mtimeMs < settleMs) {
             if (old) next.set(id, old);
             stats.pending++;
+            retryPendingAt(stat.mtimeMs + settleMs);
             continue;
           }
           const pkg = await inspectPkg(realFile, relative, stat, generatedArt, { id });
@@ -226,6 +233,7 @@ function createCatalogScanner(config, seedManifest = null) {
               await fsp.realpath(full) !== realFile) {
             if (old) next.set(id, old);
             stats.pending++;
+            retryPendingAt(Math.max(after.mtimeMs + settleMs, Date.now() + 1000));
             continue;
           }
           if (!validPackage(pkg)) {

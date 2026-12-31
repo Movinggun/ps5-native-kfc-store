@@ -170,9 +170,14 @@ platform, version, and type. It groups a base game with its updates and add-ons
 by title ID. Where present, it uses the embedded icon and background art.
 Metadata missing from a PKG is left blank; the server does not invent it.
 `settleSeconds` is the minimum age of a new or changed file before it is read;
-`intervalSeconds` is the time between routine scans. A file copied into a
-package folder can therefore take a little over one settle period plus one
-scan interval to appear.
+`intervalSeconds` is the time between routine scans. Filesystem changes prompt
+an earlier scan, and a file still being copied is checked again when its settle
+period ends. The routine scan remains a fallback for mounts that do not deliver
+filesystem notifications. A file cannot be published while it is still settling.
+New games can be published while an install is active or waiting to resume;
+changes to packages already in the catalog wait until transfers finish. The
+server account needs read access to PKG files and traverse access to their
+folders. Unreadable folders are reported in the scan status.
 
 For optional local artwork, put files named after the game's title ID in
 `metadataDirectory`, such as `PPSA12345.cover.png` and
@@ -294,8 +299,9 @@ All `/api/admin/*` data requests require `Authorization: Bearer <admin session o
 Read the current revision before updating; a stale revision returns HTTP 409.
 
 1. `GET /api/admin/scan` shows the scanner's status. `POST /api/admin/scan`
-   requests a metadata rescan. Routine scans run every 30 seconds by default;
-   a forced scan still waits for recently changed files to settle.
+   requests a metadata rescan. Filesystem changes also prompt scans; routine
+   scans run every 30 seconds by default. A forced scan still waits for recently
+   changed files to settle. The status includes watcher coverage and event counts.
 2. `GET /api/admin/catalog` returns the current catalog and its revision. With
    `scan.enabled: false`, you can edit it and `PUT /api/admin/catalog` with
    `{ "revision": 0, "catalog": { ... } }`. With scanning enabled, this PUT

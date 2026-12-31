@@ -7532,7 +7532,6 @@ bool write_ten20_native_seed_report() {
     else if (count < 0 && errno == EINTR) continue;
     else ok = false;
   }
-  if (ok) ok = fsync(fd) == 0;
   ok = close(fd) == 0 && ok;
   if (ok) ok = rename(tmp,
       "/user/data/KfcStoreProbe/ten20-native-seed.txt") == 0;
@@ -7632,7 +7631,7 @@ bool write_executor_names_report(
 
 #if defined(HBT_STORE_VISUAL_PROBE) && HBT_STORE_VISUAL_PROBE
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-bool write_runtime_family_report() {
+bool write_runtime_family_report(bool durable = false) {
   constexpr const char *directory = "/user/data/KfcStoreProbe";
   constexpr const char *path =
       "/user/data/KfcStoreProbe/runtime-family-visual.txt";
@@ -7898,7 +7897,9 @@ bool write_runtime_family_report() {
     else if (n < 0 && errno == EINTR) continue;
     else ok = false;
   }
-  if (ok) ok = fsync(fd) == 0;
+  // The worker writes revisions during navigation and install progress.
+  // Keep startup reports durable without flushing every periodic snapshot.
+  if (ok && durable) ok = fsync(fd) == 0;
   ok = close(fd) == 0 && ok;
   if (ok) ok = rename(tmp, path) == 0;
   if (!ok) (void)unlink(tmp);
@@ -8143,7 +8144,6 @@ bool write_store_visual_report(homebrew_tab::StoreVisualLoad result,
     else if (written < 0 && errno == EINTR) continue;
     else ok = false;
   }
-  if (ok) ok = fsync(fd) == 0;
   ok = close(fd) == 0 && ok;
   if (ok) ok = rename(tmp, kStoreVisualReport) == 0;
   if (!ok) (void)unlink(tmp);
@@ -8258,7 +8258,8 @@ bool write_store_direct_install_report(const std::string &numeric) {
     else if (n < 0 && errno == EINTR) continue;
     else ok = false;
   }
-  if (ok) ok = fsync(fd) == 0;
+  // This report is sampled every few seconds. Closing and renaming keeps
+  // readers on a complete snapshot without forcing an SSD flush during installs.
   ok = close(fd) == 0 && ok;
   if (ok) ok = rename(tmp, "/user/data/KfcStoreProbe/direct-install.txt") == 0;
   if (!ok) (void)unlink(tmp);
@@ -8558,7 +8559,6 @@ bool write_store_native_login_report(
     else if (n < 0 && errno == EINTR) continue;
     else ok = false;
   }
-  if (ok) ok = fsync(fd) == 0;
   ok = close(fd) == 0 && ok;
   if (ok) ok = rename(tmp, kStoreNativeLoginReport) == 0;
   if (!ok) (void)unlink(tmp);
@@ -9320,7 +9320,7 @@ bool write_store_ui_update_probe_report(std::uint64_t now_ms) {
     else if (count < 0 && errno == EINTR) continue;
     else ok = false;
   }
-  if (ok) ok = fsync(fd) == 0;
+  // Keep this periodic scene snapshot atomic without a forced SSD flush.
   ok = close(fd) == 0 && ok;
   if (ok) ok = rename(tmp, kStoreUiUpdateReport) == 0;
   if (!ok) (void)unlink(tmp);
@@ -11739,7 +11739,7 @@ int main() {
           "/user/data/KfcStoreRuntime", visual_origin)) {
     g_runtime_family_stage.store(93, std::memory_order_release);
     g_runtime_family_revision.fetch_add(1, std::memory_order_release);
-    (void)write_runtime_family_report();
+    (void)write_runtime_family_report(true);
     status("runtime_family_visual_origin_unconfigured");
     notify_store_startup_failure();
     return 1;
@@ -11996,7 +11996,7 @@ int main() {
 #endif
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
   g_runtime_family_revision.fetch_add(1, std::memory_order_release);
-  (void)write_runtime_family_report();
+  (void)write_runtime_family_report(true);
 #endif
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE
   g_run_script_armed.store(true, std::memory_order_release);

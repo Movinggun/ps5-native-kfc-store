@@ -7,6 +7,7 @@ const path = require("node:path");
 const { EventEmitter } = require("node:events");
 const test = require("node:test");
 const { createCatalogWatcher } = require("../src/catalog-watch");
+const { walkPkgs } = require("../src/pkg");
 
 async function until(predicate, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
@@ -100,6 +101,35 @@ test("part-file writes do not schedule scans, while PKG changes and renames do",
     notify("rename", "PPSA04018-Compressed");
     await until(() => scans === 2);
     assert.equal(watcher.status().events, 1001);
+  } finally {
+    watcher.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("temporary extraction folders stay out of the catalog until renamed", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "kfc-watch-extract-"));
+  const hidden = path.join(root, ".PPSA25286-Compressed.extract-123");
+  const visible = path.join(root, "PPSA25286-Compressed");
+  const filename = "PPSA25286.pkg";
+  let scans = 0;
+  const watcher = createCatalogWatcher({ packageDirectories: new Map([["pkgs", root]]),
+    scan: { maxDepth: 2 } }, async () => { scans++; return {}; },
+  { debounceMs: 30 });
+  try {
+    await fs.mkdir(hidden);
+    await fs.writeFile(path.join(hidden, filename), "test");
+    await watcher.start();
+    assert.equal(watcher.status().watchedDirectories, 1);
+    const before = [];
+    for await (const pkg of walkPkgs(root)) before.push(pkg);
+    assert.deepEqual(before, []);
+
+    await fs.rename(hidden, visible);
+    await until(() => watcher.status().watchedDirectories === 2 && scans > 0);
+    const after = [];
+    for await (const pkg of walkPkgs(root)) after.push(pkg);
+    assert.deepEqual(after, [path.join(visible, filename)]);
   } finally {
     watcher.close();
     await fs.rm(root, { recursive: true, force: true });

@@ -174,6 +174,8 @@ Metadata missing from a PKG is left blank; the server does not invent it.
 an earlier scan, and a file still being copied is checked again when its settle
 period ends. The routine scan remains a fallback for mounts that do not deliver
 filesystem notifications. A file cannot be published while it is still settling.
+Dot-prefixed staging folders are ignored until the downloader renames them
+into a visible package folder.
 New games can be published while an install is active or waiting to resume;
 changes to packages already in the catalog wait until transfers finish. The
 server account needs read access to PKG files and traverse access to their

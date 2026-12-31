@@ -269,7 +269,10 @@ async function* walkPkgs(root, maxDepth = 10, onDirectoryError) {
     }
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) yield* visit(full, depth + 1);
+      // Downloaders commonly extract into hidden temporary directories and
+      // rename the completed directory into place. Never index a PKG there.
+      if (entry.isDirectory() && !entry.name.startsWith("."))
+        yield* visit(full, depth + 1);
       else if (entry.isFile() && /\.pkg$/i.test(entry.name)) yield full;
     }
   }

@@ -105,6 +105,13 @@ function createTransferPacer(now = () => performance.now(),
   };
 }
 
+function transferReadChunkBytes(speedLimitMbps) {
+  // Keep low-speed accounts responsive to cancellation and progress polling.
+  // Faster LAN transfers need fewer stream callbacks, range merges, and
+  // per-chunk permission checks on the Node event loop.
+  return speedLimitMbps >= 100 ? 256 * 1024 : 64 * 1024;
+}
+
 function createInstalls(state, catalog, config) {
   const keyFile = path.join(config.dataDirectory, "ticket-key.bin");
   if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(32),
@@ -294,7 +301,8 @@ function createInstalls(state, catalog, config) {
     res.on("close", disconnected);
     let sourceError = false;
     const source = fs.createReadStream(media.full,
-      { start: range.start, end: range.end, highWaterMark: 64 * 1024 });
+      { start: range.start, end: range.end,
+        highWaterMark: transferReadChunkBytes(owner.speedLimitMbps) });
     source.on("error", cause => {
       // pipeline also destroys the source after a client disconnect. Only
       // filesystem errors establish that the package itself is unreadable.
@@ -343,4 +351,4 @@ function createInstalls(state, catalog, config) {
 
 module.exports = { createInstalls, parseRange, mergeRange,
   accountDeliveredBytes, accountFinishedResponse, createTransferRateTracker,
-  createTransferPacer };
+  createTransferPacer, transferReadChunkBytes };

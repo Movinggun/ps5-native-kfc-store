@@ -39,7 +39,7 @@ function createCatalogWatcher(config, onChange,
         if (depth >= maxDepth) continue;
         const entries = await fsp.readdir(dir, { withFileTypes: true });
         for (const entry of entries)
-          if (entry.isDirectory())
+          if (entry.isDirectory() && !entry.name.startsWith("."))
             queue.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
       } catch (cause) {
         // A missing/unreadable subtree is handled by the periodic scan.

@@ -2,7 +2,8 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { isAdditiveCatalogChange } = require("../src/catalog-publish");
+const { isAdditiveCatalogChange, isSafeCatalogChangeDuringTransfers } =
+  require("../src/catalog-publish");
 
 function snapshot(games) {
   return {
@@ -54,4 +55,36 @@ test("a new package cannot silently alter an existing game's install selection",
   changed.packages.push({ ...changed.packages[0], id: "new-update", type: "update",
     file: { directory: "ps5", file: "update.pkg" } });
   assert.equal(isAdditiveCatalogChange(current, snapshot([changed])), false);
+});
+
+test("an unrelated active install does not retain hidden extraction packages", () => {
+  const established = game("PPSA00001", "old.pkg");
+  const staging = game("PPSA25286", ".PPSA25286-Compressed.extract-123/update.pkg");
+  const current = snapshot([established, staging]);
+  const proposed = snapshot([established]);
+  assert.equal(isSafeCatalogChangeDuringTransfers(current, proposed,
+    new Set([established.packages[0].id])), true);
+  assert.equal(isSafeCatalogChangeDuringTransfers(current, proposed,
+    new Set([staging.packages[0].id])), false,
+  "a resumable job must keep its package record");
+});
+
+test("only wholly staged games may be replaced during a transfer", () => {
+  const current = snapshot([game("PPSA25286",
+    ".PPSA25286-Compressed.extract-123/base.pkg")]);
+  const completed = game("PPSA25286", "PPSA25286-Compressed/base.pkg");
+  completed.packages[0].id = "visible-package";
+  const proposed = snapshot([completed]);
+  assert.equal(isSafeCatalogChangeDuringTransfers(current, proposed,
+    new Set(["unrelated-job"])), true);
+
+  const mixed = game("PPSA25286", "PPSA25286-Compressed/base.pkg");
+  mixed.packages.push({ ...mixed.packages[0], id: "staging-update", type: "update",
+    file: { directory: "ps5", file: ".extract-123/update.pkg" } });
+  assert.equal(isSafeCatalogChangeDuringTransfers(snapshot([mixed]),
+    snapshot([game("PPSA25286", "PPSA25286-Compressed/base.pkg")]),
+    new Set(["unrelated-job"])), false);
+  assert.equal(isSafeCatalogChangeDuringTransfers(
+    snapshot([game("PPSA25286", "PPSA25286-Compressed/base.pkg")]),
+    snapshot([]), new Set(["unrelated-job"])), false);
 });

@@ -15,7 +15,7 @@ const { resolveOfficialArt } = require("./official-art-resolver");
 const { createCampaignArt } = require("./campaign-art");
 const { createAutoCampaignArt } = require("./auto-campaign-art");
 const { applyScanOverrides } = require("./catalog-overrides");
-const { isAdditiveCatalogChange } = require("./catalog-publish");
+const { isSafeCatalogChangeDuringTransfers } = require("./catalog-publish");
 const { createAuth } = require("./auth");
 const { inspectDirectory, checkOrigin } = require("./setup");
 const { createInstalls } = require("./installs");
@@ -376,8 +376,11 @@ function createApp(config) {
       const proposed = catalog.compile(next);
       if (proposed.packages.size)
         projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
-      if (activeTransfers() &&
-          !isAdditiveCatalogChange(catalog.read(), proposed))
+      const heldPackageIds = new Set(Object.values(state.read().jobs)
+        .filter(job => job.phase === "queued" || job.phase === "downloading")
+        .map(job => job.packageId));
+      if (activeTransfers() && (heldPackageIds.has(undefined) ||
+          !isSafeCatalogChangeDuringTransfers(catalog.read(), proposed, heldPackageIds)))
         return { ...result.stats, published: false, deferred: true,
           revision: state.read().catalogRevision };
       catalog.write(next);

@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createTransferRateTracker, createTransferPacer } =
+const { createTransferRateTracker, createTransferPacer, transferReadChunkBytes } =
   require("../src/installs");
 
 test("transfer rate tracks unique progress and expires after a stall", () => {
@@ -47,6 +47,13 @@ test("fractional pacing reaches gigabit rates without weakening low limits", asy
   for (let i = 0; i < 2000; i++) await sustained("gigabit", 1000, 65_536);
   assert.ok(clock >= 1040 && clock <= 1192,
     `sustained gigabit pacing should allow at least 110 MB/s, got ${clock} ms`);
+
+  clock = 0;
+  const larger = createTransferPacer(() => clock, async ms => { clock += ms; });
+  for (let i = 0; i < 500; i++)
+    await larger("gigabit", 1000, transferReadChunkBytes(1000));
+  assert.ok(clock >= 1040 && clock <= 1192,
+    `larger gigabit chunks must keep the same pacing budget, got ${clock} ms`);
 
   clock = 0;
   const slowWaits = [];

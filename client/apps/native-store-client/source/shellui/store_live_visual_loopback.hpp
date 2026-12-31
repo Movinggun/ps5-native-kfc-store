@@ -62,6 +62,9 @@ public:
   }
   StoreLiveVisualLoopbackResult poll_once(std::uint64_t now_ms,
                                           unsigned max_work_ms = 350);
+  // Readiness is only a hint for the single worker. A caller must refresh
+  // scene-gated response state before polling a pending client.
+  bool has_pending_client() const;
   // Runtime-family public requests share one local port. Drain a small burst
   // without delaying the worker's next native Store scene sample.
   StoreLiveVisualLoopbackBatch drain_public_burst(std::uint64_t now_ms);

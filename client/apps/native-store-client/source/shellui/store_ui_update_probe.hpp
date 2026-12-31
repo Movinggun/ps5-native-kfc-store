@@ -186,8 +186,9 @@ public:
 
   // The caller has already verified that this is the UI callback. A failed
   // or reentrant attempt does not authorize anything and does not block it.
-  bool begin_scene_sample(std::uint64_t now_ms) {
-    if (!now_ms ||
+  bool begin_scene_sample(std::uint64_t now_ms,
+                          bool allow_periodic = true) {
+    if (!allow_periodic || !now_ms ||
         scene_metadata_status_.load(std::memory_order_acquire) !=
             StoreUiSceneStatus::ok) return false;
     std::uint64_t previous = last_scene_attempt_ms_.load(

@@ -550,6 +550,16 @@ std::string StoreLiveVisualLoopbackListener::response_for(
   return http_response(200, "OK", *body_, etag);
 }
 
+bool StoreLiveVisualLoopbackListener::has_pending_client() const {
+  if (!active()) return false;
+  pollfd ready{};
+  ready.fd = fd_;
+  ready.events = POLLIN;
+  // Treat errors as pending so poll_once can close a broken listener. Never
+  // let a failed readiness check serve a response with a previous scene gate.
+  return poll(&ready, 1, 0) != 0;
+}
+
 StoreLiveVisualLoopbackResult StoreLiveVisualLoopbackListener::poll_once(
     std::uint64_t now_ms, unsigned max_work_ms) {
   if (!active()) return StoreLiveVisualLoopbackResult::disabled;

@@ -3242,7 +3242,16 @@ void record_store_ui_update(MonoObject *instance, bool call_original) {
   g_store_ui_scene_foreground.mark_ui_thread();
   const auto scene_ticket = g_store_ui_scene_foreground.claim_pending();
 #endif
-  const bool periodic_due = g_store_ui_update_probe.begin_scene_sample(now_ms);
+  // After the boot-local Install latch, periodic scene walks are diagnostic
+  // only. A pending foreground challenge still samples the current scene.
+#if defined(HBT_STORE_TEN20_UI_SCENE_INSTALL_CANDIDATE) && HBT_STORE_TEN20_UI_SCENE_INSTALL_CANDIDATE
+  const bool install_latched = g_store_ui_install_latch_status.load(
+      std::memory_order_acquire) == 1;
+#else
+  const bool install_latched = false;
+#endif
+  const bool periodic_due = g_store_ui_update_probe.begin_scene_sample(
+      now_ms, !install_latched);
 #if defined(HBT_STORE_TEN20_UI_SCENE_INSTALL_CANDIDATE) && HBT_STORE_TEN20_UI_SCENE_INSTALL_CANDIDATE
   const bool needed = periodic_due || scene_ticket.has_value();
 #else
@@ -9701,7 +9710,8 @@ void keep_alive(bool allow_store_helper = false,
     defined(HBT_STORE_NATIVE_LOGIN) && HBT_STORE_NATIVE_LOGIN
   unsigned published_queue_revision = ~0u;
   auto poll_login_status_listener = [&] {
-    if (!login_status_listener.active()) return;
+    if (!login_status_listener.active() ||
+        !login_status_listener.has_pending_client()) return;
     login_status_listener.set_form_status(native_login.form_status());
     if (!live_account_status_json.empty())
       login_status_listener.set_account_state_json(live_account_status_json);
@@ -9810,7 +9820,11 @@ void keep_alive(bool allow_store_helper = false,
 #endif
   };
   auto poll_runtime_public_listener = [&](std::uint64_t now_ms) {
-    if (!runtime_public_listener.active()) return;
+    if (!runtime_public_listener.active() ||
+        !runtime_public_listener.has_pending_client()) return;
+    // Compute Install display status and arm material only after a client is
+    // waiting, using a fresh UI-thread scene challenge for this response.
+    update_runtime_public_listener();
     const auto batch = runtime_public_listener.drain_public_burst(now_ms);
     if (batch.served)
       g_runtime_public_poll_served.fetch_add(batch.served,
@@ -10527,7 +10541,6 @@ void keep_alive(bool allow_store_helper = false,
             std::memory_order_acq_rel) != public_listener_active)
       g_runtime_family_revision.fetch_add(1, std::memory_order_release);
     if (runtime_public_listener.active()) {
-      update_runtime_public_listener();
       poll_runtime_public_listener(account_now);
     }
 #endif

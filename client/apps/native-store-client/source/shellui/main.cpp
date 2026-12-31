@@ -4217,7 +4217,15 @@ void write_ten20_startup_breadcrumb(const char *stage, unsigned code = 0,
                                      unsigned count = 0, bool reset = false,
                                      bool failure = false) {
   static std::mutex file_mutex;
+  static bool ordinary_saturated = false;
+  static bool failure_saturated = false;
   std::lock_guard<std::mutex> lock(file_mutex);
+  if (reset) {
+    ordinary_saturated = false;
+    failure_saturated = false;
+  } else if (failure ? failure_saturated : ordinary_saturated) {
+    return;
+  }
 #if defined(HBT_STORE_DIAGNOSTIC_ONLY) && HBT_STORE_DIAGNOSTIC_ONLY
   constexpr const char *directory = "/user/data/KfcStoreFirmwareDiagnostic";
   constexpr const char *path =
@@ -4243,6 +4251,8 @@ void write_ten20_startup_breadcrumb(const char *stage, unsigned code = 0,
   // Retain room for a later Store failure even if the first successful
   // prelude filled the ordinary startup trace.
   if (!reset && file.st_size >= (failure ? 16384 : 8192)) {
+    if (file.st_size >= 8192) ordinary_saturated = true;
+    if (file.st_size >= 16384) failure_saturated = true;
     close(fd);
     return;
   }
@@ -4250,8 +4260,8 @@ void write_ten20_startup_breadcrumb(const char *stage, unsigned code = 0,
   const int size = std::snprintf(line, sizeof(line),
       "pid=%d generation=%llu stage=%s code=%u count=%u\n", getpid(),
       static_cast<unsigned long long>(g_probe_generation), stage, code, count);
+  std::size_t done = 0;
   if (size > 0 && size < static_cast<int>(sizeof(line))) {
-    std::size_t done = 0;
     while (done < static_cast<std::size_t>(size)) {
       const ssize_t written = write(fd, line + done,
           static_cast<std::size_t>(size) - done);
@@ -4260,6 +4270,9 @@ void write_ten20_startup_breadcrumb(const char *stage, unsigned code = 0,
       else break;
     }
   }
+  const auto final_size = file.st_size + static_cast<off_t>(done);
+  if (final_size >= 8192) ordinary_saturated = true;
+  if (final_size >= 16384) failure_saturated = true;
   (void)close(fd);
 }
 #if (defined(HBT_STORE_DIAGNOSTIC_ONLY) && HBT_STORE_DIAGNOSTIC_ONLY) || \

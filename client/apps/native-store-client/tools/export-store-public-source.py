@@ -51,7 +51,7 @@ def sources(client_only: bool = False) -> list[Path]:
                     ("node_modules", "test", "tests", "research")
                     for part in relative.parts[:-1]) and not (
                     source.name.startswith("test_") or ".test." in source.name
-                    or ".spec." in source.name):
+                    or ".spec." in source.name or "_test." in source.name):
                 add(source.relative_to(ROOT).as_posix())
 
     if not client_only:
@@ -97,26 +97,11 @@ def sources(client_only: bool = False) -> list[Path]:
     # the same options as the console-validated ELF. The tree helper excludes
     # tests, research, generated output, and hidden/local directories.
     add_tree("apps/store-rnps-js-hook", {".js"})
-    for name in (
-        "test_store_bundle_support_report.cpp",
-        "test_store_launch_notification.cpp",
-        "test_kfchen_broker_client.cpp",
-        "test_store_ui_update_probe.cpp",
-        "test_store_runtime_family_route.cpp",
-        "test_store_runtime_family_public_state.cpp",
-    ):
-        add(f"apps/native-store-client/tests/{name}")
-    for name in (
-        "store-runtime-family-selector.test.js",
-        "store-runtime-family-status.test.js",
-        "store-family-bootstrap.test.js",
-        "runtime-action-handoff.test.js",
-        "native-delivery-runtime-real.test.js",
-        "legacy-runtime-companions.test.js",
-        "legacy-runtime-install.test.js",
-        "legacy-runtime-status-feed.test.js",
-    ):
-        add(f"apps/store-rnps-js-hook/tests/{name}")
+    # These diagnostics are compiled only for private builds. The public
+    # CMake profile does not embed either script.
+    for name in ("install-navigation-probe.js",
+                 "install-navigation-telemetry.js"):
+        selected.discard(Path("apps/store-rnps-js-hook") / name)
     add("scripts/prospero-lld-spawn.c")
     add("scripts/invoke-msys2.ps1")
     add("scripts/read-store-runtime-family.py")
@@ -131,7 +116,7 @@ def export(destination: Path, client_only: bool = False) -> dict[str, str]:
     hashes: dict[str, str] = {}
     for path in files:
         source = ROOT / path
-        if client_only and path == Path("apps/store-rnps-js-hook/image-adapter.js"):
+        if path == Path("apps/store-rnps-js-hook/image-adapter.js"):
             override = ROOT / INTERNAL_CLIENT_DIR / "tools/store-public-image-adapter.js"
             if override.is_file():
                 source = override

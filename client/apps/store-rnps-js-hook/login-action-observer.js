@@ -1459,6 +1459,34 @@
     if (action.targetType === 'EMS_VIEW') return knownDetail(action.target);
     return '';
   }
+  function nudgeInstallAvailability(detailId) {
+    if (!detailId || !statusNonce || !knownDetail(detailId)) return;
+    var account = root.__kfcStoreAccountStateV1;
+    if (!account || account.state !== 'signed_in') return;
+    var install = root.__kfcStoreInstallStateV1;
+    if (install && ['dispatching', 'submitting', 'accepted',
+        'transferring', 'finalizing', 'completed', 'failed', 'uncertain']
+        .indexOf(install.state) !== -1) return;
+    var observer = root.__kfcStoreInstallPressObserverV1;
+    var observed = observer && typeof observer.status === 'function' ?
+      observer.status() : null;
+    if (install && install.queueOpen === true &&
+        (install.state === 'ready' || install.state === 'armed') &&
+        observed && observed.state === 'ready' &&
+        observed.statusNonceReady === true &&
+        (root.__kfcStoreRuntimeFamilyActionCandidateV1 !== true ||
+          observed.nativeFresh === true)) return;
+    // Read-only account/arm and install-status checks can run as soon as an
+    // exact committed detail opens. They cannot enable Install themselves.
+    if (!statusInFlight && statusTimer !== null &&
+        typeof root.clearTimeout === 'function') {
+      root.clearTimeout(statusTimer);
+      statusTimer = null;
+    }
+    if (!statusInFlight) scheduleStatus(0);
+    if (observer && typeof observer.resumeStatusPoll === 'function')
+      observer.resumeStatusPoll(statusNonce, true);
+  }
   function emit(kind, inPlace) {
     if (sequence === 0xffffffff || !root.console ||
         typeof root.console.warn !== 'function') return false;
@@ -1557,6 +1585,7 @@
     }
     var prior = descriptor.value;
     var next = function (actions) {
+      var openedDetail = '';
       if (state === 'ready' && Array.isArray(actions) && actions.length === 1 &&
           actions[0] && actions[0].type === 'NAVIGATE') {
         var action = actions[0];
@@ -1572,8 +1601,11 @@
           return; // Never delegate the internal sign-in marker to Sony.
         }
         currentDetail = navigateDetail(action);
+        openedDetail = currentDetail;
       }
-      return Reflect.apply(prior, this, arguments);
+      var result = Reflect.apply(prior, this, arguments);
+      if (openedDetail) nudgeInstallAvailability(openedDetail);
+      return result;
     };
     try {
       exports.executeActions = next;

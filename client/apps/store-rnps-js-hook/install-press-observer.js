@@ -87,6 +87,7 @@
   var dispatchingAttempts = 0;
   var dispatchingShown = false;
   var dispatchingRefreshes = 0;
+  var preparingShown = false;
 
   function own(object, key) {
     return Reflect.apply(Object.prototype.hasOwnProperty, object, [key]);
@@ -251,6 +252,21 @@
         routeName: 'StandaloneView', params: params, immediate: true
       }]) !== false;
     } catch (_) { errors = bump(errors); return false; }
+  }
+  function showPreparingProgress(product, nativeState) {
+    if (preparingShown || dispatchingAttempts >= 3) return;
+    ++dispatchingAttempts;
+    // A matching native receipt proves admission, while dispatching proves
+    // the helper has begun preflight. Neither proves AppInstUtil accepted the
+    // package, so this route must show only the pending state.
+    root.__kfcStoreInstallStateV1 = {
+      state: nativeState === 'dispatching' ? 'dispatching' : 'submitting',
+      productId: product, queueOpen: false, queue: []
+    };
+    if (replaceProgress(product, 'preparing')) {
+      preparingShown = true;
+      dispatchingRefreshes = bump(dispatchingRefreshes);
+    }
   }
   function refreshBlockedDetail(product) {
     if (blockedRefreshTimer !== null ||
@@ -624,15 +640,13 @@
         // install's Starting/Checking page, even if it is terminal.
         if (pendingProduct && pendingKind === 'install' &&
             !acknowledged) {
-          if (value.state === 'dispatching' &&
-              value.productId === pendingProduct &&
-              !dispatchingShown && dispatchingAttempts < 3) {
-            ++dispatchingAttempts;
-            if (refreshPendingOnMountedDetail(pendingProduct, 'install')) {
-              dispatchingShown = true;
-              dispatchingRefreshes = bump(dispatchingRefreshes);
-            }
-          }
+          var nativeAdmitted = value.pressReceipt &&
+            value.pressReceipt.state === 'queued' &&
+            value.pressReceipt.sequence === hex16(sequence);
+          var nativeDispatching = value.state === 'dispatching' &&
+            value.productId === pendingProduct;
+          if (nativeAdmitted || nativeDispatching)
+            showPreparingProgress(pendingProduct, value.state);
           scheduleStatus(statusPolls < 12 ? 500 : 750);
           return;
         }
@@ -993,6 +1007,7 @@
               statusObserved = false;
               dispatchingAttempts = 0;
               dispatchingShown = false;
+              preparingShown = false;
               if (statusTimer !== null &&
                   typeof root.clearTimeout === 'function')
                 root.clearTimeout(statusTimer);
@@ -1264,6 +1279,7 @@
     rejectedProduct = '';
     dispatchingAttempts = 0;
     dispatchingShown = false;
+    preparingShown = false;
     completedProducts = [];
     completedHistory = [];
     reinstallableProducts = [];
@@ -1283,7 +1299,7 @@
     startStatusDiagnostic();
     return true;
   }
-  function resumeStatusPoll(value) {
+  function resumeStatusPoll(value, prompt) {
     if (state !== 'ready' || !readyReported || !tracking ||
         !capabilityPattern.test(value) || value !== statusNonce ||
         statusInFlight || statusOpenRequests >= maxStatusStranded ||
@@ -1293,6 +1309,14 @@
         return false;
       statusRecoveryPending = true;
       nextStatusRecoveryAt = Date.now() + statusRecoveryBackoffMs;
+    }
+    // A newly opened detail may be showing Checking availability while the
+    // next read-only status timer is still up to two seconds away. Move only
+    // that read forward; the native status and press gates are unchanged.
+    if (prompt === true && statusTimer !== null &&
+        typeof root.clearTimeout === 'function') {
+      root.clearTimeout(statusTimer);
+      statusTimer = null;
     }
     scheduleStatus(0);
     if (statusTimer === null) {

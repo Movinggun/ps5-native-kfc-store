@@ -521,8 +521,8 @@ function installLabel(account, state) {
     queue_checking: "Checking queue status", queued: "Queued",
     queue_unconfirmed: "Queue status unconfirmed",
     queue_failed: "Queue failed",
-    dispatching: "Starting install",
-    submitting: "Starting install",
+    dispatching: "Preparing install",
+    submitting: "Preparing install",
     checking: "Checking install status",
     accepted: "Installing", transferring: "Installing",
     finalizing: "Finishing install",
@@ -756,8 +756,8 @@ function confirmationView(product, categoryId) {
     queue_unconfirmed: "Queue status unconfirmed",
     queued: `Queued #${installQueuePosition(productId)}`,
     queue_failed: "Queue failed",
-    dispatching: "Starting install",
-    submitting: "Starting install",
+    dispatching: "Preparing install",
+    submitting: "Preparing install",
     checking: "Checking install status", accepted: "Installing",
     transferring: progress ? `Installing \u00b7 ${progress.percent}%` : "Installing",
     finalizing: "Finishing install", completed: "Installed",
@@ -3477,7 +3477,7 @@ function confirmViewsInExperience(updatedCache) {
         child.name === "KFC install-cta");
       return !!cta && cta.attributes?.isFocusable === false &&
         !cta.attributes?.link &&
-        ["Starting install", "Checking install status", "Adding to queue",
+        ["Starting install", "Preparing install", "Checking install status", "Adding to queue",
           "Checking queue status"].indexOf(cta.attributes?.text) !== -1;
     }
     const target = /^EMS_CATEGORY:([0-9a-f-]{36})$/i.exec(

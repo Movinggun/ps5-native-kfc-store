@@ -15,7 +15,8 @@ const { resolveOfficialArt } = require("./official-art-resolver");
 const { createCampaignArt } = require("./campaign-art");
 const { createAutoCampaignArt } = require("./auto-campaign-art");
 const { applyScanOverrides } = require("./catalog-overrides");
-const { isSafeCatalogChangeDuringTransfers } = require("./catalog-publish");
+const { isSafeCatalogChangeDuringTransfers,
+  publishableManifestDuringTransfers } = require("./catalog-publish");
 const { createAuth } = require("./auth");
 const { inspectDirectory, checkOrigin } = require("./setup");
 const { createInstalls } = require("./installs");
@@ -371,22 +372,40 @@ function createApp(config) {
       discoveredManifest = result.manifest;
       const next = applyScanOverrides(discoveredManifest,
         state.read().catalogOverrides || {}, state.read().packageOverrides || {});
-      if (isDeepStrictEqual(next, catalog.read().manifest))
+      const current = catalog.read();
+      if (isDeepStrictEqual(next, current.manifest))
         return { ...result.stats, published: false, revision: state.read().catalogRevision };
-      const proposed = catalog.compile(next);
-      if (proposed.packages.size)
-        projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
+      const discovered = catalog.compile(next);
+      let publishable = next;
+      let proposed = discovered;
+      let deferred = false;
       const heldPackageIds = new Set(Object.values(state.read().jobs)
         .filter(job => job.phase === "queued" || job.phase === "downloading")
         .map(job => job.packageId));
-      if (activeTransfers() && (heldPackageIds.has(undefined) ||
-          !isSafeCatalogChangeDuringTransfers(catalog.read(), proposed, heldPackageIds)))
-        return { ...result.stats, published: false, deferred: true,
-          revision: state.read().catalogRevision };
-      catalog.write(next);
+      if (activeTransfers()) {
+        // A changed established game can be unsafe for a resumable install,
+        // but must not block unrelated newly discovered games indefinitely.
+        const subset = !heldPackageIds.has(undefined) &&
+          publishableManifestDuringTransfers(current, discovered, heldPackageIds);
+        if (!subset)
+          return { ...result.stats, published: false, deferred: true,
+            revision: state.read().catalogRevision };
+        publishable = subset.manifest;
+        deferred = subset.deferred;
+        if (isDeepStrictEqual(publishable, current.manifest))
+          return { ...result.stats, published: false, deferred,
+            revision: state.read().catalogRevision };
+        proposed = catalog.compile(publishable);
+        if (!isSafeCatalogChangeDuringTransfers(current, proposed, heldPackageIds))
+          return { ...result.stats, published: false, deferred: true,
+            revision: state.read().catalogRevision };
+      }
+      if (proposed.packages.size)
+        projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
+      catalog.write(publishable);
       refreshArtwork();
       const revision = state.update(data => ++data.catalogRevision);
-      return { ...result.stats, published: true, revision };
+      return { ...result.stats, published: true, deferred, revision };
     })();
     try { return await refreshInFlight; }
     finally { refreshInFlight = null; }

@@ -165,6 +165,45 @@ test("reads only fixed status files and builds a redacted ZIP", async () => {
   } finally { await ftp.close(); }
 });
 
+const unknownAvailability = {
+  freshness: "unknown", signedIn: null, installEnabled: null,
+  readiness: "unknown", intentObserved: null,
+};
+
+test("reports unverified availability checks separately from install intents", () => {
+  const summary = runtime => {
+    const archive = buildSafeArchive({ status: "ok", files: {
+      "session.txt": { status: "ok", bytes: Buffer.from(`session_marker=${sessionMarker}\n`) },
+      "support.txt": { status: "ok", bytes: Buffer.from(`session_marker=${sessionMarker}\n`) },
+      "visual.txt": { status: "missing" },
+      "runtime-family-visual.txt": { status: "ok", bytes: Buffer.from(runtime) },
+    } }, {});
+    assert.equal(archive.includes(Buffer.from("private-value")), false);
+    return JSON.parse(zipEntries(archive).get("report.json")).installAvailability;
+  };
+  // Issue #2 reported a single check and no confirmation. The report did
+  // not include an intent counter or an explicit denial.
+  assert.deepEqual(summary("public_account_signed_in=1\ninstall_js_arm_polls=1\n" +
+    "install_js_arm_accepted=0\nconsole_secret=private-value\n"), {
+    freshness: "unverified", signedIn: true, installEnabled: null,
+    readiness: "check_without_confirmation", intentObserved: null,
+  });
+  assert.deepEqual(summary("install_enabled=1\ninstall_js_arm_polls=3\n" +
+    "install_js_arm_accepted=2\ninstall_js_intents_emitted=0\n"), {
+    freshness: "unverified", signedIn: null, installEnabled: true,
+    readiness: "confirmation_observed", intentObserved: false,
+  });
+  assert.deepEqual(summary("install_js_intents_emitted=2\n"), {
+    ...unknownAvailability, freshness: "unverified", intentObserved: true,
+  });
+  assert.deepEqual(summary("public_account_signed_in=0\ninstall_enabled=0\n" +
+    "install_js_arm_polls=1\n"), {
+    ...unknownAvailability, freshness: "unverified", signedIn: false, installEnabled: false,
+  });
+  assert.deepEqual(summary("install_js_arm_polls=-1\ninstall_js_arm_accepted=unknown\n" +
+    "public_account_signed_in=4\ninstall_enabled=private-value\n"), unknownAvailability);
+});
+
 test("isolates a support report from an earlier ShellUI session", () => {
   const oldMarker = "fedcba9876543210fedcba9876543210";
   const ftp = { status: "ok", files: {
@@ -176,7 +215,8 @@ test("isolates a support report from an earlier ShellUI session", () => {
     "visual.txt": { status: "ok", bytes: Buffer.from(
       "snapshot=ready\nstatus_overlay_hooks=99\n") },
     "runtime-family-visual.txt": { status: "ok", bytes: Buffer.from(
-      "route=runtime_family_visual_candidate\nbootstrap_state=3\n") },
+      "route=runtime_family_visual_candidate\nbootstrap_state=3\n" +
+      "install_js_arm_accepted=1\ninstall_js_intents_emitted=1\n") },
   } };
   assert.equal(reportAvailability(ftp), "session-mismatch");
   const entries = zipEntries(buildSafeArchive(ftp, { version: "0.2.0" }));
@@ -191,6 +231,7 @@ test("isolates a support report from an earlier ShellUI session", () => {
   assert.deepEqual(report.support, {});
   assert.deepEqual(report.visual, {});
   assert.deepEqual(report.runtimeFamily, {});
+  assert.deepEqual(report.installAvailability, unknownAvailability);
   assert.equal(entries.get("stale-support.txt").includes("13.60"), true);
 });
 
@@ -282,7 +323,9 @@ test("reports missing files without inventing Store diagnostics", async () => {
     const entries = zipEntries(buildSafeArchive(result, { version: "0.2.0" }));
     assert.equal(entries.has("support.txt"), false);
     assert.equal(entries.has("visual.txt"), false);
-    assert.equal(JSON.parse(entries.get("report.json")).ftp.support, "missing");
+    const report = JSON.parse(entries.get("report.json"));
+    assert.equal(report.ftp.support, "missing");
+    assert.deepEqual(report.installAvailability, unknownAvailability);
     assert.equal(reportAvailability({ status: "ok", files: {
       "support.txt": { status: "ok" }, "visual.txt": { status: "missing" },
     } }), "partial");

@@ -402,6 +402,24 @@ function zipStored(entries) {
   return Buffer.concat([...local, directoryBytes, end]);
 }
 
+// These cumulative UI observations cannot establish a current authorization,
+// a submitted job or its outcome. Missing counters must never imply zero.
+function summarizeInstallAvailability(runtime) {
+  const flag = value => value === "1" ? true : value === "0" ? false : null;
+  const observed = value => /^\d+$/.test(value) ? /[1-9]/.test(value) : null;
+  const signedIn = flag(runtime.public_account_signed_in);
+  const installEnabled = flag(runtime.install_enabled);
+  const polled = observed(runtime.install_js_arm_polls);
+  const confirmed = observed(runtime.install_js_arm_accepted);
+  const intentObserved = observed(runtime.install_js_intents_emitted);
+  const readiness = confirmed === true ? "confirmation_observed" :
+    polled === true && confirmed === false ? "check_without_confirmation" : "unknown";
+  const hasEvidence = [signedIn, installEnabled, polled, confirmed, intentObserved]
+    .some(value => value !== null);
+  return { freshness: hasEvidence ? "unverified" : "unknown",
+    signedIn, installEnabled, readiness, intentObserved };
+}
+
 function buildSafeArchive(ftp, backend) {
   const sessionFile = ftp.files["session.txt"] || { status: "missing" };
   const supportFile = ftp.files["support.txt"];
@@ -449,6 +467,7 @@ function buildSafeArchive(ftp, backend) {
     support,
     visual,
     runtimeFamily,
+    installAvailability: summarizeInstallAvailability(runtimeFamily),
   };
   const text = fields => Object.entries(fields).map(([key, value]) =>
     `${key}=${value}\n`).join("");
@@ -459,6 +478,8 @@ function buildSafeArchive(ftp, backend) {
       "A matched session marker links support.txt to the current session.txt; it does not prove that Store pixels rendered.\n" +
       "visual.txt has no session marker; its freshness remains unverified even when support.txt matches.\n" +
       "runtime-family-visual.txt also has no session marker; treat it as unverified.\n" +
+      "In report.json, installAvailability summarizes unverified Store activity. Null means unknown.\n" +
+      "Readiness and intent counters can include earlier actions. They cannot confirm download permission, a queued job or an install.\n" +
       "On a marker mismatch, older support/visual fields are isolated as stale or unverified.\n" +
       "If FTP is unavailable, start FTP on the PS5 and collect the report again.\n"],
   ];

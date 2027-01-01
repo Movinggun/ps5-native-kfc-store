@@ -327,10 +327,14 @@ function bodyForSlot(value, width, height) {
 
 function accountDisplayState() {
   const value = root.__kfcStoreAccountStateV1;
-  if (!value || typeof value !== "object" || Array.isArray(value))
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    clearAvailabilityWait();
     return { state: "error" };
+  }
   const consoleId = typeof value.consoleId === "string" &&
     UUID.test(value.consoleId) ? value.consoleId : "";
+  if (availabilityWait && (value.state !== "signed_in" ||
+      availabilityWait.consoleId !== consoleId)) clearAvailabilityWait();
   const completedProof = root.__kfcStoreLastCompletedProgressV1;
   if (completedProof && (value.state === "signed_out" ||
       consoleId && completedProof.consoleId !== consoleId))
@@ -373,17 +377,19 @@ function installObserverReady() {
   } catch (_) { return false; }
 }
 
-function installDisplayState(productId, account) {
-  const value = root.__kfcStoreInstallStateV1;
+function installDisplayState(productId, account, value) {
   const state = value && typeof value === "object" && !Array.isArray(value) ?
     value.state : "unavailable";
   if (account.state !== "signed_in") return "unavailable";
-  if (!value || state === "checking_availability")
-    return "checking_availability";
+  if (!value) return "waiting_status";
   if (value?.pendingProductId === productId &&
       value.pendingKind === "queue") return value.pendingPhase === "unconfirmed" ?
         "queue_unconfirmed" : value.pendingPhase === "checking" ?
           "queue_checking" : "queue_submitting";
+  // Keep item-specific evidence during a general readiness check. Never
+  // offer an action until that check finishes.
+  if (state === "checking_availability")
+    return installQueuePosition(productId) > 0 ? "queued" : "waiting_console";
   if (value?.rejectedProductId === productId) {
     if (value.queueOpen !== true) return "unavailable";
     if (installObserverReady()) return "retry_ready";
@@ -429,13 +435,16 @@ function installDisplayState(productId, account) {
       isFinite(value.untilMs) && value.untilMs >= Date.now() &&
       value.untilMs - Date.now() <= 120000) {
     if (root.__kfcStoreRuntimeFamilyActionCandidateV1 === true &&
-        value.queueOpen !== true) return "checking_availability";
+        value.queueOpen !== true) return value.queueOpen === false ?
+          "queue_closed" : "waiting_queue";
     if (installObserverReady()) return "ready";
   }
   if (state === "ready") {
+    if (value.queueOpen == null) return "waiting_queue";
+    if (value.queueOpen === false) return "queue_closed";
     if (value.queueOpen !== true) return "unavailable";
     if (root.__kfcStoreRuntimeFamilyActionCandidateV1 === true &&
-        !installObserverReady()) return "checking_availability";
+        !installObserverReady()) return "waiting_controls";
     if (typeof value.untilMs === "number" &&
         (!isFinite(value.untilMs) || value.untilMs < Date.now() ||
          value.untilMs - Date.now() > 120000)) return "unavailable";
@@ -464,6 +473,82 @@ function installQueuePosition(productId) {
   const item = find(queue, entry => entry?.productId === productId &&
     integer(entry.position) && entry.position >= 1 && entry.position <= 64);
   return item ? item.position : 0;
+}
+
+// The catalog prebuilds both pages for every title. Keep one short-lived
+// display deadline for the session, never an authorization or an action link.
+const AVAILABILITY_DELAY_MS = 2000;
+const waitCopy = {
+  waiting_status: ["No install status", "Waiting for the first install status."],
+  waiting_console: ["Console pending", "Waiting for the console to confirm availability."],
+  waiting_queue: ["Queue pending", "Waiting for the console to report queue availability."],
+  waiting_controls: ["Controls pending", "Waiting for the Store controls to become ready."]
+};
+let availabilityWait = null;
+
+function clearAvailabilityWait() {
+  const previous = availabilityWait;
+  availabilityWait = null;
+  if (previous && previous.timer != null && typeof root.clearTimeout === "function") {
+    try { root.clearTimeout(previous.timer); } catch (_) { /* obsolete callback is inert */ }
+  }
+}
+
+function waitingFor(account, reason, value) {
+  const now = Date.now();
+  if (!availabilityWait || availabilityWait.consoleId !== account.consoleId ||
+      availabilityWait.reason !== reason || now < availabilityWait.since) {
+    clearAvailabilityWait();
+    const wait = { consoleId: account.consoleId, reason, since: now, timer: null,
+      phase: value?.state, queueOpen: value?.queueOpen, label: "Checking availability" };
+    availabilityWait = wait;
+    if (typeof root.setTimeout === "function") {
+      try {
+        wait.timer = root.setTimeout(() => {
+          if (wait === availabilityWait) wait.label = waitCopy[reason][0];
+        }, AVAILABILITY_DELAY_MS);
+      } catch (_) { /* Normal refreshes also check elapsed time. */ }
+    }
+  }
+  if (now - availabilityWait.since >= AVAILABILITY_DELAY_MS)
+    availabilityWait.label = waitCopy[reason][0];
+  return availabilityWait;
+}
+
+// The timer holds no views. Even if a speculative catalog rebuild is
+// discarded, all live copies read the same text. Serialized pages get
+// the updated wording on their next normal refresh.
+function trackWaitingLabel(wait, attributes) {
+  if (!wait) return;
+  Object.defineProperty(attributes, "text", {
+    enumerable: true, configurable: true, get: () => wait.label
+  });
+}
+
+// Normalize the display once for detail and progress. Existing action
+// checks always run against fresh state. Missing inputs are not denials.
+function installPresentation(product, account) {
+  const value = root.__kfcStoreInstallStateV1;
+  const state = installDisplayState(product.id, account, value);
+  if (account.state !== "signed_in") return { state };
+  const expired = (value?.state === "ready" || value?.state === "armed") &&
+    typeof value.untilMs === "number" && value.untilMs < Date.now();
+  // Item-specific states (queued, rejected, etc.) cannot reset the shared clock.
+  if (availabilityWait && (availabilityWait.phase !== value?.state ||
+      availabilityWait.queueOpen !== value?.queueOpen || state === "ready" || expired))
+    clearAvailabilityWait();
+  // Retain the way back to the catalog when a general check overlaps the
+  // item's pending request. Neither label is an actionable button.
+  if (value?.state === "checking_availability" &&
+      (state === "queue_submitting" || state === "queue_checking"))
+    return { state, keepBrowse: true };
+  if (expired && (state === "unavailable" || waitCopy[state]))
+    return { state: "unavailable", message: "The last availability check expired." };
+  if (waitCopy[state]) return { state: "checking_availability",
+    wait: waitingFor(account, state, value), message: waitCopy[state][1] };
+  if (state === "queue_closed") return { state: "unavailable",
+    message: "The console is not accepting new queue requests." };
+  return { state };
 }
 
 // Native status already reports cumulative transferred bytes. Keep a short
@@ -532,7 +617,8 @@ function installLabel(account, state) {
     "Install unavailable";
 }
 
-function accountMessage(account, state, productId) {
+function accountMessage(account, presentation, productId) {
+  const state = presentation.state;
   if (account.consoleId && account.state === "signed_out") return [
     "This console is disconnected. Ask an admin to enable access again.",
     `Console ID: ${account.consoleId}`
@@ -559,8 +645,7 @@ function accountMessage(account, state, productId) {
     "KFC Shop account status is unavailable.",
     "Checking console access again..."
   ];
-  const detail = ({ checking_availability:
-      "Checking this console for install access...",
+  const detail = presentation.message || ({
     ready: "Ready to install from this Store page.",
     retry_ready: "The last install attempt failed. Select Retry install to try again.",
     queue_ready: "Another package is installing. Add this one to the queue.",
@@ -624,7 +709,8 @@ function detailView(product, categoryId, content = {}) {
   const descriptionY = contentY + 160;
   const buttonY = contentY + buttonFromTop;
   const account = accountDisplayState();
-  const installState = installDisplayState(productId, account);
+  const presentation = installPresentation(product, account);
+  const installState = presentation.state;
   const children = [
     component(productId, "cover", "IMAGE", 172, contentY, 1, coverWidth, coverHeight,
       { imageUrl: imageUrl(cover.url), altText: title, isFocusable: false }),
@@ -643,6 +729,7 @@ function detailView(product, categoryId, content = {}) {
         isButton: canInstall,
         ...(canInstall ? { link: installLink } : {}), fontSize: "SizeXSmall" });
     if (canInstall) install.telemetryData.interactLink = installLink;
+    trackWaitingLabel(presentation.wait, install.attributes);
     children.push(install);
     if (!account.consoleId) {
       const signOutLink = `EMS_CATEGORY:${signOutCategoryId(productId)}`;
@@ -682,7 +769,7 @@ function detailView(product, categoryId, content = {}) {
         isButton: false, fontSize: "SizeXSmall" }));
   }
   const browseLink = `EMS_CATEGORY:${categoryId}`;
-  if (["dispatching", "submitting", "checking", "queue_submitting",
+  if (presentation.keepBrowse || ["dispatching", "submitting", "checking", "queue_submitting",
       "queue_checking"].indexOf(installState) === -1) {
     const browse = component(productId, "browse-packages", "SIMPLE-TEXT",
       infoX + 370, buttonY, 3, 346, 72,
@@ -700,7 +787,7 @@ function detailView(product, categoryId, content = {}) {
       infoX, descriptionY + index * 46, 2, infoWidth, 38,
       { text: line.trim(), isFocusable: false, isButton: false, fontSize: "SizeXSmall" }));
   });
-  accountMessage(account, installState, productId).forEach((line, index) => {
+  accountMessage(account, presentation, productId).forEach((line, index) => {
     children.push(component(productId, `account-status-${index}`, "SIMPLE-TEXT",
       infoX, buttonY + 86 + index * 38, 2, infoWidth, 34,
       { text: line, isFocusable: false, isButton: false, fontSize: "SizeXSmall" }));
@@ -728,7 +815,8 @@ function confirmationView(product, categoryId) {
   const viewId = confirmationViewId(productId);
   const title = text(product.name, "product title");
   const account = accountDisplayState();
-  const installState = installDisplayState(productId, account);
+  const presentation = installPresentation(product, account);
+  const installState = presentation.state;
   const completedProof = root.__kfcStoreLastCompletedProgressV1;
   const proofExpiresAt = completedProof?.expiresAt;
   const lastInstallCompleted = installState === "unavailable" &&
@@ -765,8 +853,7 @@ function confirmationView(product, categoryId) {
     "Install status unavailable";
   const detail = lastInstallCompleted ?
     "The console confirmed this install. Live Store status is unavailable." :
-    ({ checking_availability:
-      "Waiting for the console to confirm install access.",
+    presentation.message || ({
     queue_submitting:
       "The console is checking whether this package can join the queue.",
     ready: "Waiting for the console to confirm this install request.",
@@ -821,12 +908,14 @@ function confirmationView(product, categoryId) {
           "Return to the package after checking console status." :
           installState === "queue_unconfirmed" ?
           "Check Downloads/Uploads before trying again." :
-          ["completed", "failed", "uncertain"].indexOf(installState) !== -1 ?
-          "You can browse more packages." :
-          "You can browse while installation continues.",
+          ["accepted", "transferring", "finalizing"].indexOf(installState) !== -1 ?
+          "You can browse while installation continues." :
+          "You can browse more packages.",
         isFocusable: false, isButton: false, fontSize: "SizeXSmall" }),
     back
   ];
+  if (presentation.wait) trackWaitingLabel(presentation.wait,
+    find(children, child => child.name === "KFC confirmation-status").attributes);
   return {
     id: viewId, type: "STORE_STANDARD_VIEW", entityType: "VIEW",
     blueprintId: syntheticUuid(productId, "confirmation-blueprint"),
@@ -3862,6 +3951,7 @@ function status() {
 }
 
 function uninstall() {
+  clearAvailabilityWait();
   installed = null;
   lastError = "";
   pendingLiveReplacement = null;

@@ -337,6 +337,7 @@ export interface SetupStatus {
 }
 export interface CatalogPackage {
   id: string;
+  minimumFirmware?: string;
   title: string;
   type: 'base' | 'update' | 'dlc';
   platform?: string;

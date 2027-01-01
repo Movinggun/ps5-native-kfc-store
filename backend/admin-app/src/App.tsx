@@ -641,7 +641,8 @@ function Catalog({ catalog, refresh, reportNotice }: {
         <div className="game-package-list">{packages.map(pkg => <div className="game-package-row" key={pkg.id}>
           <Package size={16} aria-hidden="true" />
           <div><strong>{pkg.title}</strong><small>{[pkg.type === 'base' ? 'Base game' : pkg.type === 'update' ? 'Update' : 'Add-on',
-            pkg.platform || selected.platform, size(pkg.sizeBytes), pkg.file?.directory].filter(Boolean).join(' · ')}</small></div>
+            pkg.platform || selected.platform, pkg.minimumFirmware && `Minimum firmware ${pkg.minimumFirmware}`,
+            size(pkg.sizeBytes), pkg.file?.directory].filter(Boolean).join(' · ')}</small></div>
           {catalog.detected && <button className="btn btn-soft btn-small" onClick={() => openPackage(pkg, selected)}
             aria-label={`Edit package ${pkg.title}`}><Pencil size={13} />Edit</button>}
         </div>)}</div>
@@ -847,14 +848,23 @@ function ConsoleCard({ item, groups, busy, save }: {
   const effectivePermissions = new Set([...permissions, ...assignedGroups.flatMap(group => group.permissions)]);
   const downloadWithoutBrowse = effectivePermissions.has('package.download') &&
     !effectivePermissions.has('catalog.read');
+  // The badge describes saved server access, including inherited grants.
+  // Draft switches do not tell us what the console can currently request.
+  const grants = item.effectivePermissions;
+  const canDownload = item.approved && !item.revoked && Array.isArray(grants) &&
+    grants.includes('catalog.read') && grants.includes('package.download');
+  const access = item.revoked ? 'Revoked' : !item.approved ? 'Waiting' :
+    !Array.isArray(grants) ? 'Access unknown' :
+    !grants.includes('catalog.read') ? 'No catalog access' :
+    canDownload ? 'Downloads allowed' : 'Browse only';
   const invalidRate = !Number.isInteger(speed) || speed < 1 || speed > 10000;
   const invalidGroups = patch.groups !== undefined && removedGroups.length > 0;
   return <div className="list-card console-card">
     <button type="button" className="console-card-head" aria-expanded={expanded}
       aria-controls={panelId} onClick={() => setExpanded(open => !open)}>
       <strong className="console-card-id" title={item.consoleId}><UnsavedMark changed={dirty} />{item.name || shortConsoleId(item.consoleId)}</strong>
-      <span className={`status-pill${item.approved && !item.revoked ? ' status-ok' : ''}`}>
-        {item.revoked ? 'Revoked' : item.approved ? 'Approved' : 'Waiting'}</span>
+      <span className={`status-pill${canDownload ? ' status-ok' : ''}`}>
+        {access}</span>
     </button>
     <div id={panelId} className="console-disclosure" inert={!expanded}>
       <div className="console-disclosure-clip">

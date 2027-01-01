@@ -368,6 +368,31 @@ revision, compiled into `storeSafe.nativeStoreLayout` using stock Store views.
 responses use the same native v1 layout field; the request header selects the
 source revision.
 
+### When the catalog opens but Install is still pending
+
+Check the saved badge in **Consoles**. **Browse only** means the console
+can read the catalog but lacks download permission. **Downloads allowed**
+means the server grants both permissions, including grants from groups.
+The console still has to confirm readiness. Under **Catalog**, the package
+list shows the minimum firmware when the package declares one.
+
+The Store detail and progress pages share one status display. After two
+seconds a pending label identifies the missing information. A page that
+has already been serialized picks up the label on its next refresh.
+
+| Label | What the Store is waiting for |
+| --- | --- |
+| No install status | The first status update |
+| Console pending | Confirmation of console readiness |
+| Queue pending | Whether the queue can accept requests |
+| Controls pending | Confirmation that the Store controls are ready |
+
+The display deadline never starts or retries a download. Check **Downloads**
+before resubmitting an unconfirmed request. In the compatibility ZIP,
+`report.json` includes `installAvailability`. Its counters can include
+earlier activity. A check without confirmation describes the snapshot only.
+Missing or mismatched observations are marked unknown.
+
 ## Native client API
 
 | Method and route | Purpose |

@@ -274,7 +274,7 @@ test("a failed revision write rolls back the config, catalog, artwork, scanner a
   const files = [config.configFile, config.catalogFile, [...previous.artwork.values()][0].full];
   const before = await Promise.all(files.map(file => fs.readFile(file)));
   const { scanner, catalogWatcher } = app;
-  await fs.writeFile(path.join(second.path, "game.pkg"), ps5("PPSA00002"));
+  await writeSettledPackage(path.join(second.path, "game.pkg"), ps5("PPSA00002"));
   const update = app.state.update;
   app.state.update = () => { throw Object.assign(new Error("Simulated failed save"), { status: 409 }); };
   try { await save([{ ...first, path: second.path }], 409); }
@@ -290,7 +290,7 @@ test("a failed revision write rolls back the config, catalog, artwork, scanner a
 
 test("a folder save waits for the old scan and rejects competing changes", async t => {
   const { app, first, second, api, save } = await fixture(t);
-  await fs.writeFile(path.join(second.path, "game.pkg"), ps5("PPSA00002"));
+  await writeSettledPackage(path.join(second.path, "game.pkg"), ps5("PPSA00002"));
   const scanned = Promise.withResolvers(), gate = Promise.withResolvers();
   const scan = app.scanner.scan;
   app.scanner.scan = async options => {

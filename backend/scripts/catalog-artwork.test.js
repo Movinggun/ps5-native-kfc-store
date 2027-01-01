@@ -1,0 +1,75 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { defaultLayout } = require("../src/native-store-layout");
+const shape = require("../src/native-store-stock-shape.json");
+const planner = require("../src/native-store-overlay-planner");
+const { storeProjection, guestStoreProjection, nativeV1Snapshot,
+  FALLBACK_COVER_PATH } = require("../src/store-projection");
+
+const origin = "http://example.test:4178";
+
+function games(count) {
+  return Array.from({ length: count }, (_, i) => {
+    const id = i.toString(16).padStart(24, "0");
+    return { id: "game" + i, title: "A slightly longer example title - " + i,
+      platform: "PS5", description: "synthetic ".repeat(35),
+      packages: [{ id, type: "base" }],
+      coverUrl: "/api/art/" + id + "-cover.png", heroUrl: "/api/art/" + id + "-hero.png" };
+  });
+}
+
+function checkDisplay(storeSafe, count) {
+  const snapshot = nativeV1Snapshot(storeSafe, defaultLayout());
+  assert.ok(snapshot);
+  assert.equal(snapshot.categoryResponse, snapshot.categoryPages[0]);
+  const data = JSON.stringify(snapshot).replace(/[^\x00-\x7f]/g, "123456");
+  assert.ok(data.length <= 128 * 1024);
+  const { views, confirmationViews } = planner.buildDetailViews(snapshot);
+  assert.equal(views.length, count);
+  assert.equal(confirmationViews.length, count);
+  assert.ok(planner.buildDraftPlan(shape, snapshot).categoryResponses.length);
+  return planner.productsFromStoreSafe(snapshot);
+}
+
+test("a missing cover on the first or last page does not break a 178-product Store", () => {
+  const catalog = games(178);
+  const baseline = storeProjection(catalog, origin);
+  for (const i of [0, 177]) {
+    const original = catalog[i];
+    catalog[i] = { ...original, coverUrl: "", heroUrl: "" };
+    const result = storeProjection(catalog, origin);
+    assert.deepEqual(result.packageSelections, baseline.packageSelections);
+    assert.equal(result.storeSafe.categoryPages.length, 9);
+    const products = checkDisplay(result.storeSafe, 178);
+    assert.equal(products[i].media.images[0].url, origin + FALLBACK_COVER_PATH);
+    assert.equal(catalog[i].coverUrl, "");
+    catalog[i] = original;
+  }
+  assert.deepEqual(storeProjection(catalog, origin), baseline);
+});
+
+test("compaction preserves the last real image even with no cover or description", () => {
+  const catalog = games(178);
+  catalog[177].coverUrl = "";
+  const { storeSafe } = storeProjection(catalog, origin);
+  const original = JSON.stringify(storeSafe);
+  const products = checkDisplay(storeSafe, 178);
+  // Confirm this exercises the last compaction pass, which normally strips heroes.
+  assert.ok(!products[0].media.images.some(image => image.type === "HERO_BANNER"));
+  assert.equal(products[177].media.images.length, 1);
+  assert.equal(products[177].media.images[0].url, origin + catalog[177].heroUrl);
+  assert.equal(JSON.stringify(storeSafe), original);
+});
+
+test("guest and signed-in displays share fallback art without disclosing selections", () => {
+  const catalog = games(46).map(game => ({ ...game, coverUrl: "", heroUrl: "" }));
+  const guest = guestStoreProjection(catalog, origin);
+  assert.equal(guest.installEnabled, false);
+  assert.equal(guest.packageSelections, undefined);
+  assert.deepEqual(guest.storeSafe, storeProjection(catalog, origin).storeSafe);
+  const products = checkDisplay(guest.storeSafe, 46);
+  for (const product of products)
+    assert.equal(product.media.images[0].url, origin + FALLBACK_COVER_PATH);
+});

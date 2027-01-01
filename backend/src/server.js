@@ -27,7 +27,8 @@ const { changeSources } = require("./source-change");
 const { createInstalls } = require("./installs");
 const { createCompatibilityReport } = require("./compatibility-report");
 const { syntheticProductId } = require("./store-ems-projection");
-const { storeProjection, guestStoreProjection, nativeV1Snapshot } = require("./store-projection");
+const { storeProjection, guestStoreProjection, nativeV1Snapshot,
+  FALLBACK_COVER_PATH } = require("./store-projection");
 const { previewNativeLayout } = require("./native-store-preview");
 const { defaultLayout, validateLayout, reconcileV1LayoutToCatalog,
   productsForEditor, previewLayout } = require("./native-store-layout");
@@ -43,6 +44,23 @@ function send(res, status, value, extra = {}) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8",
     "Content-Length": bytes.length, "Cache-Control": "no-store", ...extra });
   res.end(bytes);
+}
+// One built-in image for catalogs still waiting for artwork. Never read
+// a file, fetch remote media or incorporate user input into this graphic.
+let fallbackCover;
+function fallbackCoverPng() {
+  return fallbackCover ??= require("sharp")(Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">
+      <defs><linearGradient id="bg" x2=".8" y2="1">
+        <stop stop-color="#243858"/><stop offset="1" stop-color="#101827"/>
+      </linearGradient></defs>
+      <rect width="512" height="512" fill="url(#bg)"/>
+      <g fill="none" stroke="#8499ba" stroke-width="10" stroke-linejoin="round">
+        <rect x="155" y="178" width="202" height="156" rx="20"/>
+        <path d="M156 303l57-56 46 46 31-30 66 62"/>
+        <circle cx="298" cy="225" r="15"/>
+      </g>
+    </svg>`)).png().toBuffer().catch(error => { fallbackCover = null; throw error; });
 }
 function artworkValidator(media) {
   const { stat, full } = media;
@@ -566,6 +584,12 @@ function createApp(config) {
       const job = installs.cancel(cancelMatch[1], owner);
       if (!job) error("Install job not found", 404);
       return send(res, 200, { job });
+    }
+    if (route === FALLBACK_COVER_PATH && (method === "GET" || method === "HEAD")) {
+      const bytes = await fallbackCoverPng();
+      res.writeHead(200, { "Content-Type": "image/png", "Content-Length": bytes.length,
+        "Cache-Control": "public, max-age=31536000, immutable" });
+      return res.end(method === "HEAD" ? undefined : bytes);
     }
     const artMatch = /^\/api\/art\/([A-Za-z0-9._-]+)$/.exec(route);
     if (artMatch && method === "GET") {

@@ -5,6 +5,7 @@ const { projectCatalog } = require("./store-ems-projection");
 const PAGE_SIZE = 20;
 const MAX_PACKAGES = 1000;
 const MAX_NATIVE_BYTES = 128 * 1024;
+const FALLBACK_COVER_PATH = "/api/art/store-cover-v1.png";
 
 // The v1 client serializes its visual snapshot as ASCII. Non-ASCII UTF-16
 // code units each take six bytes (including both halves of a surrogate pair).
@@ -30,8 +31,13 @@ function nativeV1Snapshot(storeSafe, layout) {
         if (max < 0) {
           delete item.campaignArtwork;
           if (item.nameEn === item.name) delete item.nameEn;
-          item.media = { ...item.media, images: item.media.images.filter(image =>
-            !image.type.startsWith("PROMO_") && image.type !== "HERO_BANNER") };
+          const images = item.media.images;
+          const covers = images.filter(image =>
+            !image.type.startsWith("PROMO_") && image.type !== "HERO_BANNER");
+          // A hero may be the only artwork. The Store builds detail pages
+          // for every product, including titles outside the visible shelves.
+          item.media = { ...item.media, images: covers.length ? covers :
+            [images.find(image => image.type === "HERO_BANNER") || images[0]].filter(Boolean) };
         }
         return item;
       })
@@ -49,7 +55,12 @@ function storeProjection(games, origin) {
   if (!Array.isArray(games) || !games.length) {
     throw Object.assign(new Error("No Store packages are indexed"), { status: 409 });
   }
-  const first = projectCatalog(games, { origin, offset: 0, limit: PAGE_SIZE });
+  // Keep the fallback out of the saved inventory and artwork enrichment.
+  // Real artwork automatically takes its place on the next projection.
+  const displayGames = games.map(game =>
+    game && !game.coverUrl && !game.heroUrl && !game.backgroundUrl ?
+      { ...game, coverUrl: FALLBACK_COVER_PATH } : game);
+  const first = projectCatalog(displayGames, { origin, offset: 0, limit: PAGE_SIZE });
   const total = first.categoryResponse.totalNumProducts;
   if (!total || total > MAX_PACKAGES) {
     throw Object.assign(new Error("Store package count is outside the supported range"),
@@ -57,7 +68,7 @@ function storeProjection(games, origin) {
   }
   const categoryPages = [first.categoryResponse];
   for (let offset = PAGE_SIZE; offset < total; offset += PAGE_SIZE) {
-    const page = projectCatalog(games, { origin, offset, limit: PAGE_SIZE });
+    const page = projectCatalog(displayGames, { origin, offset, limit: PAGE_SIZE });
     categoryPages.push(page.categoryResponse);
   }
   return {
@@ -87,4 +98,5 @@ function guestStoreProjection(games, origin) {
   };
 }
 
-module.exports = { storeProjection, guestStoreProjection, nativeV1Snapshot, PAGE_SIZE, MAX_PACKAGES };
+module.exports = { storeProjection, guestStoreProjection, nativeV1Snapshot,
+  PAGE_SIZE, MAX_PACKAGES, FALLBACK_COVER_PATH };

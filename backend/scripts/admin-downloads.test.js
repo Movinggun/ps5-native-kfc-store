@@ -188,3 +188,27 @@ test("admin layout and draft previews tolerate missing artwork without changing 
   assert.deepEqual((await preview.json()).tabs, live.tabs);
   assert.deepEqual(await read(), original);
 });
+
+test("a game with no artwork gets a local PNG on each Store layout version", async t => {
+  const f = await fixture(t);
+  for (const version of ["1", "2"]) {
+    const response = await f.request("/api/store/preview", {
+      headers: { "X-KFC-Native-Layout": version }
+    });
+    assert.equal(response.status, 200);
+    const { storeSafe } = await response.json();
+    const images = storeSafe.categoryResponse.products[0].media.images;
+    const route = new URL(images[0].url).pathname;
+    const head = await f.request(route, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-type"), "image/png");
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+    const result = await f.request(route);
+    assert.equal(result.status, 200);
+    const png = Buffer.from(await result.arrayBuffer());
+    assert.equal(png.length, Number(head.headers.get("content-length")));
+    const image = await require("sharp")(png).metadata();
+    assert.deepEqual([image.format, image.width, image.height], ["png", 512, 512]);
+  }
+  assert.equal((await f.request("/api/art/unknown.png")).status, 404);
+});

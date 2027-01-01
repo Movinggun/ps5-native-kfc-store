@@ -63,6 +63,13 @@ async function until(predicate) {
   }
 }
 
+// Filesystem timestamps can lead Date.now() even with a zero settling
+// interval. Only backdate fixtures meant to be ready on the first scan.
+async function writeSettledPackage(file, bytes) {
+  await fs.writeFile(file, bytes);
+  await fs.utimes(file, new Date(0), new Date(0));
+}
+
 async function fixture(t, { manual = false, settleSeconds = 0 } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "kfc-source-api-"));
   const first = { id: "games", path: path.join(root, "one") };
@@ -78,8 +85,7 @@ async function fixture(t, { manual = false, settleSeconds = 0 } = {}) {
   });
   await Promise.all([first, second].map(row => fs.mkdir(row.path)));
   const file = path.join(first.path, "game.pkg");
-  await fs.writeFile(file, ps5());
-  await fs.utimes(file, new Date(0), new Date(0));
+  await writeSettledPackage(file, ps5());
   await fs.writeFile(configFile, JSON.stringify({
     listen: { host: "127.0.0.1", port: 4178 }, publicOrigin: "http://127.0.0.1:4178",
     dataDirectory: "./data", catalogFile: "./inventory.json",
@@ -122,7 +128,7 @@ async function fixture(t, { manual = false, settleSeconds = 0 } = {}) {
 
 test("editing a different title preserves hidden and renamed games from a removed folder", async t => {
   const { first, second, api, save } = await fixture(t);
-  await fs.writeFile(path.join(second.path, "sample.pkg"), ps4());
+  await writeSettledPackage(path.join(second.path, "sample.pkg"), ps4());
   await save([first, second]);
   const edit = async (id, fields) => {
     const { catalog, revision } = await api("catalog");
@@ -340,7 +346,7 @@ test("unrelated additions publish during a job while held paths and retries stay
   const owner = app.auth.start("127.0.0.1");
   const [packageId] = app.catalog.read().packages.keys();
   const ticket = await app.installs.start(packageId, owner);
-  await fs.writeFile(path.join(second.path, "other.pkg"), ps5("PPSA00002"));
+  await writeSettledPackage(path.join(second.path, "other.pkg"), ps5("PPSA00002"));
   await save([first, second]);
   assert.equal(app.catalog.read().packages.size, 2);
   await save([second], 409);
@@ -360,7 +366,7 @@ test("corrections stay with the original source even after removal and re-additi
   const { app, first, second, save, api } = await fixture(t);
   const [id] = app.catalog.read().packages.keys();
   await api("packages/" + id, "PATCH", { title: "Edited sample" });
-  await fs.writeFile(path.join(second.path, "game.pkg"), ps5("PPSA00002"));
+  await writeSettledPackage(path.join(second.path, "game.pkg"), ps5("PPSA00002"));
   const reassigned = { ...first, path: second.path };
   assert.match((await save([reassigned], 409)).error, /different source name/);
   await save([second]);

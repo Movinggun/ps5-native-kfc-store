@@ -17,5 +17,5 @@
     "maxDepth": 10
   },
   "autoApproveConsoles": true,
-  "defaultSpeedLimitMbps": 10
+  "defaultSpeedLimitMbps": 10000
 }

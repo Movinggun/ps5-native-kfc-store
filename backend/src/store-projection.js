@@ -1,6 +1,7 @@
 "use strict";
 
 const { projectCatalog } = require("./store-ems-projection");
+const { PLACEHOLDER_PATH } = require("./store-placeholder");
 
 const PAGE_SIZE = 20;
 const MAX_PACKAGES = 1000;
@@ -49,6 +50,14 @@ function storeProjection(games, origin) {
   if (!Array.isArray(games) || !games.length) {
     throw Object.assign(new Error("No Store packages are indexed"), { status: 409 });
   }
+  // The native client builds detail views for every package before showing
+  // any shelf. One artless DLC otherwise aborts the entire Store layout.
+  // Do not mutate scanned metadata or replace artwork a game already has.
+  games = games.map(game => game.coverUrl ? game : {
+    ...game,
+    coverUrl: game.heroUrl || game.backgroundUrl ||
+      new URL(PLACEHOLDER_PATH, origin).href
+  });
   const first = projectCatalog(games, { origin, offset: 0, limit: PAGE_SIZE });
   const total = first.categoryResponse.totalNumProducts;
   if (!total || total > MAX_PACKAGES) {

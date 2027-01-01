@@ -63,6 +63,7 @@ public:
   bool native_terminal_proven() const { return native_terminal_proven_; }
   bool reconciled_from_status() const { return reconciled_from_status_; }
   bool retryable_rejection() const { return retryable_rejection_; }
+  int native_result() const { return native_result_; }
   std::string_view broker_state() const { return broker_state_; }
   std::string script(bool signed_in, bool current_store_scene) const;
   std::string status_json(bool signed_in, bool current_store_scene) const;
@@ -87,6 +88,7 @@ private:
   bool running_transition_seen_ = false;
   std::string prior_terminal_state_;
   bool retryable_rejection_ = false;
+  int native_result_ = 0;
   std::chrono::steady_clock::time_point status_at_{};
 };
 

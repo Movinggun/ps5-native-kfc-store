@@ -1004,6 +1004,12 @@
       if (updated) ++overlays;
       return updated;
     },
+    // A detached, local-only seed for the separately gated BGS missing-cache
+    // path. Do not fetch or write the native BGS store.
+    localExperience: function () {
+      return active && active.fallbackEnabled ?
+        JSON.parse(JSON.stringify(active.fallbackExperience)) : null;
+    },
     isSyntheticCategory: function (categoryId) {
       return !!active && categoryId === active.categoryId;
     },

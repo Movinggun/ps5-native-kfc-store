@@ -512,6 +512,7 @@ function installProgress(productId, state) {
     rateMBps: transferRateMBps(productId, value.bytes, value.total) };
 }
 
+
 function installLabel(account, state) {
   if (account.state !== "signed_in") return "Install unavailable";
   return ({ checking_availability: "Checking availability",
@@ -524,12 +525,27 @@ function installLabel(account, state) {
     dispatching: "Starting install",
     submitting: "Starting install",
     checking: "Checking install status",
-    accepted: "Installing", transferring: "Installing",
-    finalizing: "Finishing install",
-    completed: "Installed", uncertain: "Check installation",
+    accepted: "Added to Downloads", transferring: "Added to Downloads",
+    finalizing: "Added to Downloads",
+    completed: "Added to Downloads", uncertain: "Check installation",
     failed: "Install failed", busy: "Install in progress",
     session_unavailable: "Install unavailable" })[state] ||
     "Install unavailable";
+}
+
+function installFailureMessage(state, productId) {
+  const value = root.__kfcStoreInstallStateV1;
+  if ((state !== "failed" && state !== "retry_ready") ||
+      value?.state !== "failed" || value.productId !== productId ||
+      !integer(value.nativeResult) || value.nativeResult < -2147483648 ||
+      value.nativeResult > 2147483647 || value.nativeResult === 0) return null;
+  const code = (value.nativeResult >>> 0).toString(16).toUpperCase().padStart(8, "0");
+  const retry = state === "retry_ready" ? " Then select Retry install." : "";
+  if (code === "80B21104")
+    return ["Not enough space on the installation drive (0x80B21104).",
+      "Free space in PS5 Settings > Storage." + retry];
+  return [`PS5 install failed (0x${code}).`,
+    "Check PS5 Downloads or notifications for details." + retry];
 }
 
 function accountMessage(account, state, productId) {
@@ -559,9 +575,13 @@ function accountMessage(account, state, productId) {
     "KFC Shop account status is unavailable.",
     "Checking console access again..."
   ];
+  const failure = installFailureMessage(state, productId);
+  if (failure) return failure;
+
   const detail = ({ checking_availability:
       "Checking this console for install access...",
     ready: "Ready to install from this Store page.",
+
     retry_ready: "The last install attempt failed. Select Retry install to try again.",
     queue_ready: "Another package is installing. Add this one to the queue.",
     queue_submitting: "Sending the queue request to the console...",
@@ -572,10 +592,10 @@ function accountMessage(account, state, productId) {
     dispatching: "The console is preparing this package.",
     submitting: "Sending the install request to the console...",
     checking: "Still checking the console's response. Do not press Install again.",
-    accepted: "Install request accepted by the console.",
-    transferring: "Package transfer is in progress.",
-    finalizing: "Package transfer complete. Waiting for console completion.",
-    completed: "Installation completed on this console.",
+    accepted: "Added to Downloads. Check PS5 Downloads for progress, completion or errors.",
+    transferring: "Added to Downloads. Check PS5 Downloads for progress, completion or errors.",
+    finalizing: "Added to Downloads. Check PS5 Downloads for progress, completion or errors.",
+    completed: "Added to Downloads. Check PS5 Downloads for progress, completion or errors.",
     uncertain: "Check the console download queue before retrying.",
     failed: "Install failed. Review the console status before retrying.",
     busy: "Another installation is already in progress.",
@@ -713,6 +733,7 @@ function detailView(product, categoryId, content = {}) {
       (progress.rateMBps === null ? "" : ` \u00b7 ${progress.rateMBps} MB/s`),
       isFocusable: false, isButton: false,
       fontSize: "SizeXSmall" }));
+
   return {
     id: viewId, type: "STORE_STANDARD_VIEW", entityType: "VIEW",
     blueprintId: syntheticUuid(productId, "detail-blueprint"),
@@ -723,6 +744,8 @@ function detailView(product, categoryId, content = {}) {
   };
 }
 
+// Retain the action target ID required by the install dispatcher contract.
+// Keep upstream progress views available without auto-navigating after acceptance.
 function confirmationView(product, categoryId) {
   const productId = product.id;
   const viewId = confirmationViewId(productId);
@@ -774,7 +797,8 @@ function confirmationView(product, categoryId) {
     unavailable: "Return to the package to check whether Install is available.",
     busy: "Another package is currently installing.",
     session_unavailable: "Return to the package to check its current status.",
-    retry_ready: "Select Back to Store to open the package, then Retry install.",
+    retry_ready: installFailureMessage(installState, productId)?.join(" ") ||
+      "Select Back to Store to open the package, then Retry install.",
     queue_checking: "The console has not confirmed this queue request yet.",
     queue_unconfirmed: "The console has not confirmed this queue request. Check Downloads/Uploads before trying again.",
     queued: "The console accepted this package into the install queue.",
@@ -789,7 +813,8 @@ function confirmationView(product, categoryId) {
       "The package is transferring to the console.",
     finalizing: "Transfer complete. Waiting for the console to finish.",
     completed: "This package finished installing on this console.",
-    failed: "The console could not finish this install.",
+    failed: installFailureMessage(installState, productId)?.join(" ") ||
+      "The console could not finish this install.",
     uncertain: "Check the console download queue before trying again." })[installState] ||
     "Return to the package to check its current status.";
   const returnLink = `EMS_VIEW:${detailViewId(productId)}`;
@@ -835,6 +860,7 @@ function confirmationView(product, categoryId) {
     extendedAttributes: { pixelDensity: 2 }, children, hasExperiment: false,
     telemetryData: { emsViewId: viewId }, criteriaGroups: { text: "" }
   };
+
 }
 
 function buildDetailViews(storeSafe, contentByProductId = {}, browseCategoryId =
@@ -1983,21 +2009,40 @@ const DRAFT_SECTION_NAMES = {
 };
 
 const DRAFT_SHELVES = {
+  "LATEST/LATESTNAVMUSTSEE": { pool: "base", title: "KFC highlights", limit: 12 },
+  "LATEST/LATESTBILLBOARDAD": { pool: "base", title: "Featured game", offset: 12, limit: 1 },
   "LATEST/LATESTTOP10": { pool: "base", title: "Featured games", limit: 12 },
+  "LATEST/LATESTNAVWHATSHOT": { pool: "base", title: "Explore games", offset: 12, limit: 24 },
   "LATEST/LATESTBYP": { pool: "ps5", title: "PS5 games" },
-  "LATEST/LATESTUPSELLRECS": { pool: "base", title: "More games to explore", offset: 7, limit: 12 },
+  "LATEST/LATESTNAVFEATURED": { pool: "base", title: "Selected games", offset: 36, limit: 12 },
+  "LATEST/LATESTCOLLAPLTV": { pool: "all", title: "Browse KFC Store" },
+  "LATEST/LATESTUPSELLRECS": { pool: "base", title: "More games to explore", offset: 48, limit: 12 },
   "LATEST/LATESTNAVNEW": { pool: "base", title: "Game library" },
-  "LATEST/PRE-ORDERS": { pool: "ps5", title: "PS5 packages", offset: 11, limit: 12 },
+  "LATEST/PRE-ORDERS": { pool: "ps5", title: "PS5 packages" },
   "LATEST/LATESTNAVEXPAND": { pool: "dlc", title: "Game add-ons" },
   "LATEST/LATESTNAVTRENDING": { pool: "ps4", title: "PS4 games" },
-  "CLLCTNS/CLLCTNSNAVSOON": { pool: "ps5", title: "More PS5 games", offset: 9, limit: 12 },
+  "LATEST/LATESTNAVLINKS": { pool: "all", title: "Browse all" },
+  "CLLCTNS/CLLCTNSNAVFEAT": { pool: "base", title: "KFC collections", offset: 12, limit: 12 },
+  "CLLCTNS/CLLCTNSNAVCURTDPS": { pool: "base", title: "Game collections", offset: 24, limit: 24 },
+  "CLLCTNS/CLLCTNSNAVEDIT": { pool: "base", title: "Spotlight", offset: 48, limit: 12 },
+  "CLLCTNS/CLLCTNSNAVSOON": { pool: "ps5", title: "More PS5 games", offset: 12, limit: 12 },
+  "CLLCTNS/CLLCTNSNAVFTP": { pool: "base", title: "Explore games", offset: 60, limit: 24 },
   "CLLCTNS/GAME_DEMO": { pool: "extras", title: "Additional content" },
+  "CLLCTNS/CLLCTNSNAVLINKS": { pool: "all", title: "Browse all" },
+  "DEALS/DEALSNAVFEATURED": { pool: "base", title: "Featured games", offset: 24, limit: 12 },
+  "DEALS/DEALSNAVTOP": { pool: "base", title: "KFC picks", offset: 36, limit: 12 },
+  "DEALS/DEALSCOLLAPLTV": { pool: "all", title: "More packages", offset: 24, limit: 24 },
   "DEALS/DEALSNAVPLUS": { pool: "update", title: "Game updates" },
   "DEALS/ALL_DEALS": { pool: "all", title: "All KFC packages" },
-  "SUBSCRIPTIONS/UBISOFT+": { pool: "ps5", title: "PS5 packages", offset: 3, limit: 8 },
+  "DEALS/DEALSNAVLINKS": { pool: "all", title: "Browse all" },
+  "SUBSCRIPTIONS/SUBSPLUSINTRO": { pool: "base", title: "KFC Store", limit: 24 },
+  "SUBSCRIPTIONS/UBISOFT+": { pool: "ps5", title: "PS5 packages" },
   "SUBSCRIPTIONS/GTA+": { pool: "ps4", title: "PS4 games" },
+  "SUBSCRIPTIONS/SUBSEAINTRO": { pool: "base", title: "Expand your library", offset: 48, limit: 24 },
   "SUBSCRIPTIONS/SUBSGAMECAT": { pool: "ps5", title: "PS5 game library" },
   "SUBSCRIPTIONS/SUBSMONTHLY": { pool: "dlc", title: "Game add-ons" },
+  "SUBSCRIPTIONS/SUBSNAVLINKS": { pool: "all", title: "Browse all" },
+  "BROWSE/BROWSEBYMOODGENRE": { pool: "base", title: "Discover games", offset: 36, limit: 24 },
   "BROWSE/BROWSE": { pool: "all", title: "All KFC packages" }
 };
 
@@ -3216,18 +3261,94 @@ function installDraft(storeSafe) {
 }
 
 function installDraftFromAdapter(categoryId) {
+  try {
+    const adapter = root?.__kfcStoreFetchAdapterV1;
+    if (!adapter || typeof adapter.syntheticCategoryPage !== "function") return false;
+    const page = adapter.syntheticCategoryPage(categoryId, 0, 1000);
+    if (!page || !Array.isArray(page.products) ||
+        page.products.length !== page.totalNumProducts) return false;
+    const v2 = typeof adapter.nativeStoreLayoutV2 === "function" ?
+      adapter.nativeStoreLayoutV2() : null;
+    const v1 = typeof adapter.nativeStoreLayout === "function" ?
+      adapter.nativeStoreLayout() : null;
+    return installDraft({ categoryResponse: page, categoryPages: [page],
+      ...(v1 ? { nativeStoreLayout: v1 } : {}),
+      ...(v2 ? { nativeStoreLayoutV2: v2 } : {}) });
+    } catch (error) {
+    try {
+      const diagnostics = root?.__kfcStoreDiagnosticsV1;
+      if (diagnostics && typeof diagnostics.report === "function")
+        diagnostics.report("install-draft-threw", error);
+    } catch (_) {}
+    throw error;
+  }
+}
+
+// Missing-cache fallback: use catalog grids rather than inventing campaign
+// geometry. The same v1 planner still applies ordering, filters and artwork.
+// This creates a template only; the usual overlay/confirmation path commits it.
+function localExperienceTemplate() {
+  if (!installed || installed.active || installed.pending || installed.plan ||
+      installed.mode !== "draft") return null;
   const adapter = root?.__kfcStoreFetchAdapterV1;
-  if (!adapter || typeof adapter.syntheticCategoryPage !== "function") return false;
-  const page = adapter.syntheticCategoryPage(categoryId, 0, 1000);
-  if (!page || !Array.isArray(page.products) ||
-      page.products.length !== page.totalNumProducts) return false;
-  const v2 = typeof adapter.nativeStoreLayoutV2 === "function" ?
-    adapter.nativeStoreLayoutV2() : null;
-  const v1 = typeof adapter.nativeStoreLayout === "function" ?
-    adapter.nativeStoreLayout() : null;
-  return installDraft({ categoryResponse: page, categoryPages: [page],
-    ...(v1 ? { nativeStoreLayout: v1 } : {}),
-    ...(v2 ? { nativeStoreLayoutV2: v2 } : {}) });
+  const seed = adapter && typeof adapter.localExperience === "function" &&
+    adapter.localExperience();
+  if (!seed || !UUID.test(seed.id || "") || !seed.navTree) return null;
+  const layout = installed.storeSafe.nativeStoreLayout;
+  const tabs = layout?.version === 1 ? layout.tabs :
+    [{id: "BROWSE", label: "Browse", visible: true}];
+  const settings = layout?.version === 1 ? layout.sections :
+    [{key: "BROWSE/BROWSE", title: "All packages", visible: true}];
+  if (!Array.isArray(tabs) || !tabs.length || tabs.length > 5 ||
+      !Array.isArray(settings) || !settings.length || settings.length > 35)
+    throw new TypeError("invalid local Store layout slots");
+  const views = [];
+  const seen = new SimpleSet();
+  const navTabs = tabs.map(tab => {
+    if (typeof tab.id !== "string" || !/^[A-Z][A-Z0-9_]{0,19}$/.test(tab.id) ||
+        seen.has(tab.id)) throw new TypeError("invalid local Store tab");
+    seen.add(tab.id);
+    const sections = settings.filter(section =>
+      typeof section.key === "string" && section.key.indexOf(tab.id + "/") === 0);
+    if (!sections.length) throw new TypeError("empty local Store tab");
+    const items = sections.map(section => {
+      const slug = section.key.slice(tab.id.length + 1);
+      if (!/^[A-Z0-9_+-]{1,80}$/.test(slug) || seen.has(section.key))
+        throw new TypeError("invalid local Store section");
+      seen.add(section.key);
+      const key = "local-layout:" + section.key;
+      const viewId = syntheticUuid(key, "view");
+      const grid = component(key, "catalog-grid", "GRID", 0, 0, 1, 1920, 824,
+        {categoryId: installed.storeSafe.categoryResponse.categoryId,
+          isExpandable: true, previewType: "NONE", facetList: [], sortOrderList: [],
+          shouldDisplayFacets: false, shouldDisplaySorts: false});
+      views.push({id: viewId, type: "STORE_REGULAR_GRID_VIEW", entityType: "VIEW",
+        blueprintId: syntheticUuid(key, "blueprint"),
+        attributes: {width: 1920, height: 824, offsetX: 0, offsetY: 0, offsetZ: 0,
+          reportingName: "KFC local catalog", fixedExperience: false, fixedVC: false},
+        extendedAttributes: {pixelDensity: 2, requiredZones: [grid.zoneId]},
+        children: [grid], hasExperiment: false,
+        telemetryData: {emsExperienceId: seed.id, emsViewId: viewId},
+        criteriaGroups: {text: ""}});
+      return {id: syntheticUuid(key, "section"), name: text(section.title, "section title", 100),
+        type: "REGULAR", slug,
+        links: [{link: `EMS_VIEW:${viewId}`, criteriaGroups: {text: ""}}]};
+    });
+    return {id: syntheticUuid("local-layout:" + tab.id, "tab"),
+      name: text(tab.label, "tab label", 40), type: "REGULAR", slug: tab.id,
+      alias: "kfc-local-" + tab.id.toLowerCase(), items};
+  });
+  if (views.length !== settings.length) throw new TypeError("unmapped local Store section");
+  return {...seed, navTree: {...seed.navTree, items: navTabs}, views};
+}
+
+function prepareLocalExperience() {
+  const template = localExperienceTemplate();
+  if (!template) return null;
+  const previous = {...installed};
+  const previousError = lastError;
+  installed.localFallback = true;
+  return {template, rollback() { installed = previous; lastError = previousError; }};
 }
 
 function buildDraftOverlay(experience, storeSafe, preferV2) {
@@ -3311,6 +3432,7 @@ function prepareLiveReplacement(storeSafe) {
     detailViews: draft.detailViews, detailContent: {},
     categoryViews: draft.categoryViews, stockExperience,
     active: false, pending: draft.cache, mode: draft.mode,
+    localFallback: !!installed.localFallback,
     v2FallbackReason: draft.v2FallbackReason || "" };
   const token = { cache: draft.cache };
   pendingLiveReplacement = { base: installed, candidate,
@@ -3505,6 +3627,8 @@ function confirmViewsInExperience(updatedCache) {
       !utilityReady || !sectionReady) return false;
   installed.active = true;
   installed.experienceId = updatedCache.id;
+  installed.localViews = installed.localFallback ? updatedCache.views.filter(
+    view => view.type === "STORE_REGULAR_GRID_VIEW") : [];
   installed.pending = null;
   return true;
 }
@@ -3585,6 +3709,8 @@ function submitSearchQuery(query) {
 function syntheticView(experienceId, viewId) {
   if (!installed?.active || experienceId !== installed.experienceId ||
       !UUID.test(viewId || "")) return null;
+  const localView = find(installed.localViews || [], view => view.id === viewId);
+  if (localView) return localView;
   if (installed.search?.view.id === viewId) return installed.search.view;
   if (isSearchResultViewId(viewId))
     return expiredSearchResultsView(viewId,
@@ -3852,6 +3978,7 @@ function isSyntheticCategory(categoryId) {
 
 function status() {
   return { installed: !!installed, active: !!installed?.active,
+    localFallback: !!installed?.localFallback,
     pending: !!installed?.pending,
     mode: installed?.mode || "",
     categories: installed?.plan?.categoryResponses.length || 0,
@@ -3886,7 +4013,7 @@ const api = {
   matchProducts, submitSearchQuery,
   prepareLiveReplacement, commitLiveReplacement,
   install, installDraft, installDraftFromAdapter,
-  overlayExperience: overlayInstalledExperience, categoryPage, isSyntheticCategory,
+  overlayExperience: overlayInstalledExperience, prepareLocalExperience, categoryPage, isSyntheticCategory,
   syntheticView, refreshAccountViewsInExperience,
   refreshQueueViewInExperience,
   refreshInstallViewsInExperience,

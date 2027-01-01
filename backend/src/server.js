@@ -21,6 +21,7 @@ const { createInstalls } = require("./installs");
 const { createCompatibilityReport } = require("./compatibility-report");
 const { syntheticProductId } = require("./store-ems-projection");
 const { storeProjection, guestStoreProjection, nativeV1Snapshot } = require("./store-projection");
+const { PLACEHOLDER_PATH, PLACEHOLDER_PNG } = require("./store-placeholder");
 const { previewNativeLayout } = require("./native-store-preview");
 const { defaultLayout, validateLayout, reconcileV1LayoutToCatalog,
   productsForEditor, previewLayout } = require("./native-store-layout");
@@ -479,6 +480,12 @@ function createApp(config) {
       const job = installs.cancel(cancelMatch[1], owner);
       if (!job) error("Install job not found", 404);
       return send(res, 200, { job });
+    }
+    if (route === PLACEHOLDER_PATH && (method === "GET" || method === "HEAD")) {
+      res.writeHead(200, { "Content-Type": "image/png",
+        "Content-Length": PLACEHOLDER_PNG.length,
+        "Cache-Control": "public, max-age=31536000, immutable" });
+      return res.end(method === "HEAD" ? undefined : PLACEHOLDER_PNG);
     }
     const artMatch = /^\/api\/art\/([A-Za-z0-9._-]+)$/.exec(route);
     if (artMatch && method === "GET") {

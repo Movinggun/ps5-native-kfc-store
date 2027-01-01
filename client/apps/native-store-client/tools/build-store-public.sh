@@ -140,6 +140,7 @@ ld.lld -m elf_x86_64 --shared -soname libSceCommonDialog.sprx \
 "$sdk/bin/prospero-cmake" -S "$project" -B "$out" -G Ninja \
     -D_store_node_executable:FILEPATH="$node_for_cmake" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DHOMEBREW_TAB_STORE_DIAGNOSTICS="${NATIVE_STORE_DIAGNOSTICS:-OFF}" \
     -DHOMEBREW_TAB_STORE_PUBLIC_BUILD=ON \
     -DONIONHEN_SOURCE_DIR="$onion_source" \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \

@@ -46,6 +46,103 @@
   var delegatedCalls = 0;
   var errors = 0;
 
+
+  var renderRequire = null;
+  var renderHooks = [];
+  var recoveredTiles = 0, suppliedMedia = 0, mediaLoaded = 0, mediaFailed = 0;
+  function valueOf(object, name) {
+    if (!object || (typeof object !== 'object' && typeof object !== 'function')) return null;
+    var descriptor = Object.getOwnPropertyDescriptor(object, name);
+    return descriptor && own(descriptor, 'value') ? descriptor.value : null;
+  }
+  function isLoadingTile(type) {
+    // Observed tile wrapper in the already-validated 606/1774 Store bundle.
+    // Do not apply this workaround to arbitrary image components.
+    if (!type || typeof type !== 'object') return false;
+    var inner = valueOf(type, 'render') || valueOf(type, 'type');
+    if (!inner || typeof inner !== 'object') return false;
+    var leaf = valueOf(inner, 'render') || valueOf(inner, 'type');
+    return typeof leaf === 'function' &&
+      (valueOf(leaf, 'displayName') || valueOf(leaf, 'name')) === 'm';
+  }
+  function recoverLoadedTile(type, props) {
+    if (!isLoadingTile(type) || valueOf(props, 'isLoadingTileData') !== true) return props;
+    try {
+      var full = root.KfcFullOverlay, adapter = root.__kfcStoreFetchAdapterV1;
+      if (!full || typeof full.status !== 'function' || !adapter || !adapter.status().installed) return props;
+      var fullState = full.status();
+      if (!fullState.active || !fullState.localFallback) return props;
+      var product = valueOf(props, 'product') || valueOf(valueOf(props, 'sku'), 'product');
+      var id = valueOf(product, 'id');
+      if (typeof id !== 'string' || !adapter.isSyntheticProductId(id)) {
+        // The tile name is the exact synthetic catalog ID, not its title or
+        // grid position. Re-resolve each render so recycled tiles get new art.
+        id = valueOf(props, 'name');
+        if (typeof id !== 'string' || !adapter.isSyntheticProductId(id) ||
+            typeof adapter.syntheticProductDetail !== 'function') return props;
+        product = adapter.syntheticProductDetail(id);
+        if (valueOf(product, 'id') !== id) return props;
+      }
+      var images = valueOf(valueOf(product, 'media'), 'images');
+      var selected = null, priority = -1;
+      if (Array.isArray(images)) images.forEach(function (image) {
+        if (!allowedArt(valueOf(image, 'url'))) return;
+        var kind = valueOf(image, 'type');
+        var rank = kind === 'GAMEHUB_COVER_ART' ? 2 : kind === 'MASTER' ? 1 : 0;
+        if (rank > priority) { selected = image; priority = rank; }
+      });
+      if (!selected) return props;
+      var copy = {}, supplyMedia = valueOf(props, 'media') == null;
+      // Never overwrite accessors or mutate props/handlers owned by React.
+      var mediaDescriptor = Object.getOwnPropertyDescriptor(props, 'media');
+      if (mediaDescriptor && !own(mediaDescriptor, 'value')) return props;
+      var keys = Object.getOwnPropertyNames(props);
+      if (typeof Object.getOwnPropertySymbols === 'function') keys = keys.concat(Object.getOwnPropertySymbols(props));
+      keys.forEach(function (key) {
+        if (key !== 'isLoadingTileData' && key !== 'showLoading' && !(key === 'media' && supplyMedia))
+          Object.defineProperty(copy, key, Object.getOwnPropertyDescriptor(props, key));
+      });
+      copy.isLoadingTileData = false;
+      copy.showLoading = false;
+      if (supplyMedia) {
+        // Native tiles consume media.uri, not the catalog's media.images or
+        // image.url. Fresh callbacks must not retain another tile's lifecycle.
+        copy.media = {uri: valueOf(selected, 'url'), pixelDensity: 2,
+          onLoad: function () { mediaLoaded = bump(mediaLoaded); },
+          onError: function () { mediaFailed = bump(mediaFailed); }};
+        suppliedMedia = bump(suppliedMedia);
+      }
+      recoveredTiles = bump(recoveredTiles);
+      return copy;
+    } catch (_) { return props; }
+  }
+  function observeReact(exports) {
+    var original = valueOf(exports, 'createElement');
+    if (typeof original !== 'function' || typeof valueOf(exports, 'cloneElement') !== 'function' ||
+        typeof valueOf(exports, 'isValidElement') !== 'function' ||
+        !Object.getOwnPropertyDescriptor(exports, 'createElement').writable ||
+        renderHooks.some(function (hook) { return hook.exports === exports; })) return;
+    var wrapper = function (type, props) {
+      var recovered = recoverLoadedTile(type, props), args = arguments;
+      if (recovered !== props) { args = Array.prototype.slice.call(arguments); args[1] = recovered; }
+      return Reflect.apply(original, this, args);
+    };
+    exports.createElement = wrapper;
+    if (exports.createElement === wrapper) renderHooks.push({exports: exports, original: original, wrapper: wrapper});
+  }
+  function scanRendering() {
+    if (!renderRequire || state === 7) return;
+    try {
+      Object.keys(renderRequire.c).slice(0, 1774).forEach(function (id) {
+        try {
+          var exports = valueOf(renderRequire.c[id], 'exports');
+          observeReact(exports);
+          observeReact(valueOf(exports, 'default'));
+        } catch (_) {}
+      });
+    } catch (_) {}
+  }
+
   function bump(number) { return number < 65535 ? number + 1 : 65535; }
   function own(object, key) {
     return Reflect.apply(Object.prototype.hasOwnProperty, object, [key]);
@@ -259,6 +356,9 @@
         typeof req.m[1107] !== 'function' || !req.c ||
         !req.c[606] || req.c[606].i !== 606) return false;
     captures = bump(captures);
+    renderRequire = req;
+    scanRendering();
+    [0, 1000, 5000].forEach(function (ms) { root.setTimeout(scanRendering, ms); });
     if (own(req.c, 529)) {
       var cached = req.c[529];
       if (!cached || cached.i !== 529 || !cached.exports) {
@@ -299,6 +399,7 @@
   }
   function captureVisualLoader(req) { return captureLoader(req, 2); }
   function finishBundle() {
+    scanRendering();
     if (state === 1) state = 4;
     if (state === 4) {
       restoreFactory();
@@ -306,6 +407,11 @@
     }
   }
   function uninstall() {
+    renderHooks.forEach(function (hook) {
+      try { if (hook.exports.createElement === hook.wrapper) hook.exports.createElement = hook.original; } catch (_) {}
+    });
+    renderHooks = [];
+    renderRequire = null;
     restoreFactory();
     restoreExports();
     stopTimer();
@@ -318,7 +424,8 @@
     return {state: state, gateMode: gateMode, captures: captures,
       allowedUrls: allowedCount, networkBypass: networkBypass,
       boxArtBypass: boxArtBypass, delegatedCalls: delegatedCalls,
-      errors: errors};
+      recoveredTiles: recoveredTiles, suppliedMedia: suppliedMedia,
+      mediaLoaded: mediaLoaded, mediaFailed: mediaFailed, errors: errors};
   }
   root[slot] = {arm: arm, armVisualOnly: armVisualOnly,
                 captureVerifiedLoader: captureVerifiedLoader,

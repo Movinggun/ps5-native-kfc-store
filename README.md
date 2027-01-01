@@ -17,11 +17,16 @@ backend setup scanned 46 packages in 30 games without a manual catalog. The
 matching release ELF accepted the backend address through the PS5 keyboard
 without a separate OnionHEN load. Store artwork, configured tabs, Search, and
 navigation worked, and a 1.03 GB PS5 base game reached Installed. Two queued
-base game installs had completed on an earlier public build. These results do
-not establish compatibility on other firmware. A separate **13.60** tester
-saw the startup and catalog notifications, but the original Store retained
-its stock tabs and empty placeholder shelves. That failure remains unresolved;
-notifications alone do not confirm a visible Store layout.
+base game installs had completed on an earlier public build. The compatibility
+work and newer development runtime have separate validation described below.
+
+On a PS5 Pro running **13.60**, the compatibility fixes restored populated
+tabs and artwork after scrolling/navigation. A native low-space rejection
+displayed Retry; changing the installation destination and retrying in the same
+session was accepted into Downloads and began transferring. Completion was not
+checked for that run, and **14.00 remains unverified**. See the
+[13.60 validation notes](client/FIRMWARE-13.60.md), including the distinction
+between the console-tested diagnostic build and the cleaned release code.
 
 The newer **shared runtime family development ELF** was tested on PS5
 firmwares **10.20, 13.20, and 14.42**. The same ELF showed the configured

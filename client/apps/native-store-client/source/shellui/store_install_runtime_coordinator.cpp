@@ -248,6 +248,19 @@ std::string StoreInstallRuntimeCoordinator::queue_status_fields_unsafe(
          status_.native_terminal_proven())));
   std::string fields = ",\"queueOpen\":";
   fields += open ? "true" : "false";
+  // Display-only error from this dispatch's explicit native rejection.
+  // Never attach a previous attempt's error to an uncertain/new request.
+  if (signed_in && current_store_scene &&
+      status_.state() == StoreInstallUiState::failed &&
+      status_.native_terminal_proven() && status_.native_result() != 0)
+    fields += ",\"nativeResult\":" + std::to_string(status_.native_result());
+  else if (signed_in && current_store_scene &&
+      status_.state() == StoreInstallUiState::failed &&
+      status_.retryable_rejection() && event_.valid &&
+      event_.outcome == StoreInstallOutcome::rejected &&
+      event_.diagnostic.native_result_present)
+    fields += ",\"nativeResult\":" +
+        std::to_string(event_.diagnostic.native_result);
   fields += ",\"queue\":[";
   if (display_queue) {
     for (std::size_t i = 0; i < waiting_.size(); ++i) {

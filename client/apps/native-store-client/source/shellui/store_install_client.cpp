@@ -13,7 +13,10 @@
 namespace homebrew_tab {
 namespace {
 
-constexpr auto max_exchange = std::chrono::seconds(60);
+// The downstream AppInstUtil exchange alone can wait 120 seconds. Leave
+// room for the catalog/ticket requests before it and the rejection reply.
+constexpr unsigned install_reply_seconds = 240;
+constexpr auto max_exchange = std::chrono::seconds(install_reply_seconds);
 constexpr std::size_t max_reply = 128;
 constexpr std::string_view product_prefix = "KF0000-KFCB00000_00-";
 
@@ -176,7 +179,12 @@ StoreInstallOutcome request_store_install_from_verified_action(
   if (!status.ready || !status.install_enabled)
     return StoreInstallOutcome::helper_disabled;
 
+  // Change only this socket's timeout; status/liveness sockets retain their
+  // short timeout. A delayed rejection must reach the existing Retry path.
+  const unsigned previous_timeout =
+      io.exchange_timeout_seconds(install_reply_seconds);
   const int fd = io.connect_loopback();
+  (void)io.exchange_timeout_seconds(previous_timeout);
   if (fd < 0) return StoreInstallOutcome::helper_unavailable;
   SocketGuard socket{io, fd};
   const auto started = std::chrono::steady_clock::now();

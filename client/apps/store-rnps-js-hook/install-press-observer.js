@@ -198,33 +198,42 @@
     }
     return {ref: ota, top: otaTop};
   }
-  function replaceProgress(product, viewKey) {
-    var route = currentProgressRoute(product);
-    var ref = route.ref;
-    var top = route.top;
+  function installFeedbackKey(value) {
+    // Download progress belongs to the PS5 Downloads screen. Only submission
+    // outcomes change this page; accepted/transfer/finalize/complete share one label.
+    var phase = ['accepted', 'transferring', 'finalizing', 'completed'].indexOf(value.state) >= 0 ?
+      'added' : value.state;
+    return value.productId + ':' + phase + ':' +
+      (phase === 'failed' && typeof value.nativeResult === 'number' ? value.nativeResult : '');
+  }
+  function refreshAcceptedDetail(product, viewKey) {
+    var route = currentProgressRoute(product), ref = route.ref, top = route.top;
     var detailLink = 'EMS_VIEW:' + detailViewId(product);
-    var progressLink = 'EMS_VIEW:' + confirmationViewId(product);
-    var link = linkText(top && top.params && top.params.link);
     if (!ref || typeof ref.dispatch !== 'function' || !top ||
         top.routeName !== 'StandaloneView' ||
-        (link !== detailLink && link !== progressLink) ||
+        linkText(top.params && top.params.link) !== detailLink ||
         typeof top.key !== 'string' || !top.key || top.key.length > 100 ||
-        (link === progressLink &&
-         lastRendered === product + ':' + viewKey)) return false;
+        lastRendered === product + ':' + viewKey) return false;
     var bgs = root.__kfcStoreBgsAdapterV1;
     if (!bgs || typeof bgs.refreshInstallViews !== 'function' ||
         bgs.refreshInstallViews(product) !== true) return false;
-    var params = {link: progressLink, isInternalDeeplink: true};
+    var params = {link: detailLink, isInternalDeeplink: true};
     if (top.params.exitOnBack === true) params.exitOnBack = true;
     try {
-      var result = Reflect.apply(ref.dispatch, ref, [{
-        type: 'Navigation/REPLACE', key: top.key,
-        routeName: 'StandaloneView', params: params, immediate: true
-      }]);
+      var result = Reflect.apply(ref.dispatch, ref, [{type: 'Navigation/REPLACE',
+        key: top.key, routeName: 'StandaloneView', params: params, immediate: true}]);
       if (result === false) return false;
       lastRendered = product + ':' + viewKey;
       return true;
     } catch (_) { errors = bump(errors); return false; }
+  }
+  function mountedInstallDetailProduct() {
+    var route = currentProgressRoute(), top = route.top;
+    if (!top || top.routeName !== 'StandaloneView') return '';
+    var link = linkText(top.params && top.params.link);
+    for (var product in allowed)
+      if (own(allowed, product) && link === 'EMS_VIEW:' + detailViewId(product)) return product;
+    return '';
   }
   function refreshPendingOnMountedDetail(product, kind) {
     var route = currentProgressRoute(product);
@@ -285,8 +294,9 @@
     var states = ['unavailable', 'ready', 'accepted', 'transferring',
       'finalizing', 'completed', 'failed', 'uncertain', 'dispatching'];
     var hasReceipt = value && own(value, 'pressReceipt');
+    var hasNativeResult = value && own(value, 'nativeResult');
     if (!value || typeof value !== 'object' || Array.isArray(value) ||
-        Object.keys(value).length !== (hasReceipt ? 11 : 10) ||
+        Object.keys(value).length !== (hasReceipt ? 11 : 10) + (hasNativeResult ? 1 : 0) ||
         value.v !== 1 ||
         typeof value.queueOpen !== 'boolean' ||
         !Array.isArray(value.queue) || value.queue.length > 64 ||
@@ -294,6 +304,10 @@
         value.completedProductIds.length > 32 ||
         !Array.isArray(value.reinstallableProductIds) ||
         value.reinstallableProductIds.length > 32) return false;
+    if (hasNativeResult && (value.state !== 'failed' ||
+        typeof value.nativeResult !== 'number' ||
+        !isFinite(value.nativeResult) || Math.floor(value.nativeResult) !== value.nativeResult ||
+        value.nativeResult < -2147483648 || value.nativeResult > 2147483647)) return false;
     if (hasReceipt && value.pressReceipt !== null) {
       var receipt = value.pressReceipt;
       if (!receipt || typeof receipt !== 'object' ||
@@ -661,6 +675,7 @@
           reinstallableProductIds: reinstallableProducts.slice(0),
           rejectedProductId: rejectedProduct
         };
+        if (own(value, 'nativeResult')) display.nativeResult = value.nativeResult;
         if (pendingProduct && pendingKind === 'queue') {
           display.pendingProductId = pendingProduct;
           display.pendingKind = 'queue';
@@ -675,7 +690,8 @@
             return item.productId + ':' + item.position;
           }).join(',') + ':' + completedProducts.join(',') + ':' +
           reinstallableProducts.join(',') + ':' +
-          pendingProduct + ':' + rejectedProduct;
+          pendingProduct + ':' + rejectedProduct + ':' +
+          (own(value, 'nativeResult') ? value.nativeResult : '');
         var adapter = root.__kfcStoreBgsAdapterV1;
         if ((decisionPhase !== lastDecisionPhase || displayGateChanged) &&
             adapter &&
@@ -694,18 +710,15 @@
               refreshCurrentDetail(newReinstallable);
           }
         }
-        var milestone = value.productId + ':' + value.state + ':' +
-          Math.floor(value.progress / 10);
+        var milestone = installFeedbackKey(value);
         // Only native KFCQS status can claim acceptance, queueing or completion.
-        // The route replacement updates an existing progress view in place.
-        var viewed = acknowledged || mountedProgressProduct();
+        // Refresh the same game detail once per submission outcome, never progress.
+        var viewed = acknowledged || mountedInstallDetailProduct();
         var rendered = false;
         if (viewed) {
           var position = queuedPosition(value, viewed);
-          var bucket = Math.floor(value.progress / 10);
-          rendered = replaceProgress(viewed,
-            value.state + ':' + value.productId + ':' +
-            bucket + ':queue:' + position + ':' + value.queueOpen);
+          rendered = refreshAcceptedDetail(viewed,
+            milestone + ':queue:' + position + ':' + value.queueOpen);
         }
         if (value.productId && milestone !== lastActiveMilestone &&
             (viewed !== value.productId || !rendered) && adapter &&
@@ -759,7 +772,7 @@
     var install = root.__kfcStoreInstallStateV1;
     var adapter = root.__kfcStoreFetchAdapterV1;
     var full = root.KfcFullOverlay;
-    var initial = install &&
+    var initial = !pendingProduct && install &&
       (install.state === 'armed' || install.state === 'ready') &&
       typeof install.untilMs === 'number' &&
       isFinite(install.untilMs) && install.untilMs >= Date.now() &&

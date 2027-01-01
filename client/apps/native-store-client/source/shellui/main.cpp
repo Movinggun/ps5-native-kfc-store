@@ -181,6 +181,9 @@ extern "C" int sceNetCtlInit(void);
 
 #include <onion/detour.h>
 #include <onion/log.h>
+#if defined(HBT_STORE_DIAGNOSTICS) && HBT_STORE_DIAGNOSTICS
+#include "store_diagnostic_log.hpp"
+#endif
 #include <onion/proc.h>
 #include <onion/proc_dmap.h>
 #include <onion/proc_query.h>
@@ -1360,6 +1363,13 @@ const char kStoreStatusTimerScript[] =
     "}catch(_){}},10000);})()";
 #endif
 
+#if defined(HBT_STORE_DIAGNOSTICS) && HBT_STORE_DIAGNOSTICS
+StoreDiagnosticLog g_store_diagnostic_log;
+const char kStoreDiagnosticsScript[] =
+#include "store_diagnostics_js.inc"
+    ;
+#endif
+
 bool state_dir() {
   if (mkdir(kDir, 0755) < 0 && errno != EEXIST) return false;
   struct stat st {};
@@ -1828,6 +1838,31 @@ void target_bytes_hex(const uint8_t (&code)[16], bool copied,
   out[32] = '\0';
 }
 
+#if defined(HBT_STORE_DIAGNOSTICS) && HBT_STORE_DIAGNOSTICS
+void flush_store_diagnostics() {
+  static unsigned written = 0;
+  unsigned revision = 0;
+  const auto report = g_store_diagnostic_log.snapshot(revision);
+  if (revision == written || report.empty() || !state_dir()) return;
+  char tmp[] = "/user/data/HomebrewTabRuntime/store-diagnostics.jsonl.XXXXXX";
+  const int fd = mkstemp(tmp);
+  if (fd < 0) return;
+  bool ok = fchmod(fd, 0600) == 0;
+  size_t done = 0;
+  while (ok && done < report.size()) {
+    const ssize_t n = write(fd, report.data() + done, report.size() - done);
+    if (n > 0) done += static_cast<size_t>(n);
+    else if (n < 0 && errno == EINTR) continue;
+    else ok = false;
+  }
+  if (ok) ok = fsync(fd) == 0;
+  ok = close(fd) == 0 && ok;
+  if (ok) ok = rename(tmp, "/user/data/HomebrewTabRuntime/store-diagnostics.jsonl") == 0;
+  if (ok) written = revision;
+  else (void)unlink(tmp);
+}
+#endif
+
 bool console_method_shape(MonoMethod *method) {
   if (!method) return false;
   MonoMethodSignature *signature = g_mono.method_signature(method);
@@ -1846,6 +1881,11 @@ bool console_method_shape(MonoMethod *method) {
 }
 
 void console_log_hook(MonoString *message, int level, void *a, void *b) {
+#if defined(HBT_STORE_DIAGNOSTICS) && HBT_STORE_DIAGNOSTICS
+  if (message && g_mono.string_length && g_mono.string_chars &&
+      g_store_diagnostic_log.accept(g_mono.string_chars(message),
+                                    g_mono.string_length(message))) return;
+#endif
   // All ordinary ConsoleLog traffic is an immediate pass-through. The only
   // diagnostic work is a short UTF-16 prefix check and fixed-slot copy.
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
@@ -4560,6 +4600,10 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
 #endif
   homebrew_tab::StoreExecutorPreludeLease store_lease(g_store_prelude_gate, app);
   const bool probe_store = store_lease.active();
+#if defined(HBT_STORE_DIAGNOSTICS) && HBT_STORE_DIAGNOSTICS
+  if (probe_store)
+    (void)eval(executor, kStoreDiagnosticsScript, "kfc-store-diagnostics.js");
+#endif
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
   if (probe_store) {
     g_runtime_family_prelude_count.fetch_add(1, std::memory_order_release);
@@ -10946,6 +10990,9 @@ void keep_alive(bool allow_store_helper = false) {
         LOG_WARN("Store visual probe: could not write Store result report");
 #endif
     }
+#endif
+#if defined(HBT_STORE_DIAGNOSTICS) && HBT_STORE_DIAGNOSTICS
+    flush_store_diagnostics();
 #endif
     const uint64_t now = monotonic_ms();
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE

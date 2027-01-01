@@ -741,7 +741,11 @@ void status_reply(int fd) {
         body += available[i];
         body += '"';
     }
-    body += "]}";
+    body += ']';
+    if (status.state == State::failed && status.helper_matches &&
+        status.helper.error_code != 0)
+        body += ",\"nativeResult\":" + std::to_string(status.helper.error_code);
+    body += '}';
     if (body.size() <= 2048) (void)reply_json(fd, body);
 }
 

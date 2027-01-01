@@ -43,10 +43,50 @@
   var liveSource = null;
   var installReplayAttempts = 0;
   var installReplayReady = 0;
+  var missingCacheAttempts = 0;
+  var missingCacheApplied = 0;
+  var cacheDiagnostic = null;
 
   function bump(number) { return number < 65535 ? number + 1 : 65535; }
+  function diagnostic(stage, error) {
+    try {
+      var d = root.__kfcStoreDiagnosticsV1;
+      if (d && typeof d.report === 'function') d.report(stage, error);
+    } catch (_) {}
+  }
   function own(object, key) {
     return Reflect.apply(Object.prototype.hasOwnProperty, object, [key]);
+  }
+  function incompleteLayoutPlaceholder(cache) {
+    if (!cache || typeof cache !== 'object' || Array.isArray(cache)) return false;
+    var proto = Object.getPrototypeOf(cache);
+    if (proto !== Object.prototype && proto !== null) return false;
+    var keys = Object.getOwnPropertyNames(cache);
+    if (keys.length !== 2 || !own(cache, 'id') || !own(cache, 'views')) return false;
+    if (typeof Object.getOwnPropertySymbols === 'function' && Object.getOwnPropertySymbols(cache).length) return false;
+    var id = Object.getOwnPropertyDescriptor(cache, 'id');
+    var views = Object.getOwnPropertyDescriptor(cache, 'views');
+    return own(id, 'value') && typeof id.value === 'string' &&
+      own(views, 'value') && Array.isArray(views.value) && views.value.length === 0;
+  }
+  function reportCacheShape(cache) {
+    // Inspect descriptors only: do not invoke getters or log stored values.
+    if (!root.__kfcStoreDiagnosticsV1 || !cache || typeof cache !== 'object') return;
+    try {
+      Object.getOwnPropertyNames(cache).slice(0, 4).forEach(function (key, index) {
+        var descriptor = Object.getOwnPropertyDescriptor(cache, key);
+        var name = /^[A-Za-z_$][A-Za-z0-9_$]{0,47}$/.test(key) ? key : '<nonidentifier>';
+        var shape = 'accessor';
+        if (descriptor && own(descriptor, 'value')) {
+          var value = descriptor.value;
+          shape = value === null ? 'null' : typeof value;
+          if (Array.isArray(value)) shape = 'array,length=' + value.length;
+          else if (value && typeof value === 'object') shape = 'object,keys=' + Object.keys(value).length;
+        }
+        diagnostic('bgs-local-cache-property-' + index,
+          {name: 'CacheShape', message: name + ':' + shape + ',writable=' + !!(descriptor && descriptor.writable)});
+      });
+    } catch (_) { diagnostic('bgs-local-cache-shape-unavailable'); }
   }
   function stopTimer() {
     if (timer !== null) {
@@ -80,24 +120,38 @@
     if (!descriptor || !descriptor.writable ||
         typeof descriptor.value !== 'function') {
       state = 6;
+      diagnostic('bgs-unsupported-export');
       return;
     }
     var prior = descriptor.value;
     var next = function () {
+      try {
+        if (root.__kfcStoreDiagnosticsV1) {
+          var experience = arguments[0];
+          var label = typeof experience;
+          if (typeof experience === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(experience))
+            label += ':' + experience;
+          diagnostic('bgs-call:' + label);
+        }
+      } catch (_) {}
       if (arguments[0] !== 'storeExperience') {
         return Reflect.apply(prior, this, arguments);
       }
       bgsCalls = bump(bgsCalls);
       var source = this;
-      var output = Reflect.apply(prior, source, arguments);
+      diagnostic('bgs-load-start');
+      var output;
+      try { output = Reflect.apply(prior, source, arguments); }
+      catch (error) { diagnostic('bgs-load-threw', error); throw error; }
       if (!output || typeof output.then !== 'function') return output;
-      return output.then(function (value) {
+      function applyLoaded(value) {
         if (state !== 3) return value;
         var cache = source && source._cache;
         if (!cache || typeof cache !== 'object' ||
             typeof cache.id !== 'string' ||
             !cache.navTree || !Array.isArray(cache.views)) {
           overlayMissed = bump(overlayMissed);
+          diagnostic('bgs-cache-shape-mismatch');
           return value;
         }
         cacheSeen = bump(cacheSeen);
@@ -112,7 +166,7 @@
             try {
               updated = fullOverlay.overlayExperience(cache);
               usedFull = !!updated;
-            } catch (_) { errors = bump(errors); }
+            } catch (error) { errors = bump(errors); diagnostic('full-overlay-threw', error); }
           }
           if (!updated) updated = fetchAdapter.overlayExperience(cache);
           var navMatches = usedFull ? !!(fullOverlay &&
@@ -137,6 +191,7 @@
                     detailViewsConfirmed = bump(detailViewsConfirmed);
                     overlayApplied = bump(overlayApplied);
                     liveSource = source;
+                    diagnostic('bgs-overlay-active');
                     return value;
                   }
                 }
@@ -153,8 +208,87 @@
             }
           }
           overlayMissed = bump(overlayMissed);
-        } catch (_) { errors = bump(errors); }
+        } catch (error) { errors = bump(errors); diagnostic('bgs-overlay-threw', error); }
+        diagnostic('bgs-load-finished');
         return value;
+      }
+      return output.then(applyLoaded, function (error) {
+        diagnostic('bgs-load-rejected', error);
+        // Recover only the observed missing-value error, never a generic load,
+        // network, account, permission, or parse failure. Keep the original
+        // error object if a complete local replacement cannot be committed.
+        var missing = error && typeof error.message === 'string' &&
+          /^EmsDeliveryDataSource\.loadBgsExperience -- Failed to load experience with bgsKey: storeExperience -- @rnps-ppr\/bgs-for-rnps: cannot find the value of container: experience\.v1, key: storeExperience, field: [A-Za-z0-9_-]{1,80}$/.test(error.message);
+        if (state !== 3 || !missing) throw error;
+        var descriptor;
+        var staged = false;
+        var prepared = null;
+        try {
+          var full = root.KfcFullOverlay;
+          var fetch = root.__kfcStoreFetchAdapterV1;
+          descriptor = Object.getOwnPropertyDescriptor(source, '_cache');
+          var oldCache = descriptor && descriptor.value;
+          var placeholder = incompleteLayoutPlaceholder(oldCache);
+          var vacant = oldCache == null || (typeof oldCache === 'object' &&
+            !Array.isArray(oldCache) && Object.keys(oldCache).length === 0 &&
+            (Object.getPrototypeOf(oldCache) === Object.prototype ||
+             Object.getPrototypeOf(oldCache) === null));
+          cacheDiagnostic = {
+            cacheOwn: !!descriptor,
+            cacheData: !!descriptor && own(descriptor, 'value'),
+            cacheWritable: !!descriptor && !!descriptor.writable,
+            cacheGetter: !!descriptor && typeof descriptor.get === 'function',
+            cacheSetter: !!descriptor && typeof descriptor.set === 'function',
+            cacheInherited: !descriptor && '_cache' in source,
+            cacheExtensible: Object.isExtensible(source),
+            cacheNullish: oldCache == null,
+            cacheArray: Array.isArray(oldCache),
+            cacheObject: oldCache !== null && typeof oldCache === 'object',
+            cacheKeyCount: oldCache && typeof oldCache === 'object' ? Object.keys(oldCache).length : 0,
+            cacheVacant: vacant,
+            cachePlaceholder: placeholder,
+            fallbackApi: !!full && typeof full.prepareLocalExperience === 'function',
+            fallbackFetch: !!fetch,
+            fallbackDetailEnabled: !!fetch && !!fetch.status().detailViewsEnabled
+          };
+          diagnostic('bgs-local-cache-check');
+          reportCacheShape(oldCache);
+          if (descriptor && !own(descriptor, 'value')) throw new Error('local-cache: accessor property');
+          if (descriptor && !descriptor.writable) throw new Error('local-cache: readonly property');
+          if (descriptor && !vacant && !placeholder) throw new Error('local-cache: nonvacant value');
+          if (!descriptor && '_cache' in source) throw new Error('local-cache: inherited property');
+          if (!descriptor && !Object.isExtensible(source)) throw new Error('local-cache: nonextensible source');
+          if (!cacheDiagnostic.fallbackApi) throw new Error('local-cache: prepare API unavailable');
+          if (!fetch) throw new Error('local-cache: fetch adapter unavailable');
+          if (cacheDiagnostic.fallbackDetailEnabled) throw new Error('local-cache: detail views already enabled');
+          missingCacheAttempts = bump(missingCacheAttempts);
+          prepared = full.prepareLocalExperience();
+          if (!prepared || typeof prepared.rollback !== 'function') throw error;
+          var template = prepared.template;
+          if (!template) throw error;
+          source._cache = template;
+          staged = true;
+          if (source._cache !== template) throw error;
+          var before = fullOverlayConfirmed;
+          applyLoaded(undefined);
+          if (fullOverlayConfirmed === before || source._cache === template ||
+              !full.status().active || !fetch.status().detailViewsEnabled) throw error;
+          missingCacheApplied = bump(missingCacheApplied);
+          diagnostic('bgs-local-cache-active');
+          return source._cache;
+        } catch (fallbackError) {
+          if (prepared && typeof prepared.rollback === 'function') {
+            try { prepared.rollback(); } catch (_) { errors = bump(errors); }
+          }
+          if (staged) {
+            try {
+              if (descriptor) Object.defineProperty(source, '_cache', descriptor);
+              else delete source._cache;
+            } catch (_) { errors = bump(errors); }
+          }
+          diagnostic('bgs-local-cache-failed', fallbackError);
+          throw error;
+        }
       });
     };
     try {
@@ -164,6 +298,7 @@
       originalLoad = prior;
       wrappedLoad = next;
       state = 3;
+      diagnostic('bgs-decorated');
     } catch (_) {
       errors = bump(errors);
       state = 6;
@@ -183,6 +318,7 @@
                                [module, exports, innerRequire]);
       } catch (error) {
         state = 8;
+        diagnostic('bgs-factory-threw', error);
         throw error;
       }
       if (state === 2) decorate(module && module.exports);
@@ -673,7 +809,7 @@
     }
   }
   function status() {
-    return {state: state, gateMode: gateMode, captures: captures,
+    var result = {state: state, gateMode: gateMode, captures: captures,
       bundleReturned: bundleReturned,
       systemEntry: systemEntry, systemTable: systemTable,
       bgsCalls: bgsCalls,
@@ -684,7 +820,12 @@
       overlayMissed: overlayMissed, errors: errors,
       retainedLoader: capturedRequire ? 1 : 0,
       installReplayAttempts: installReplayAttempts,
-      installReplayReady: installReplayReady};
+      installReplayReady: installReplayReady,
+      missingCacheAttempts: missingCacheAttempts, missingCacheApplied: missingCacheApplied};
+    if (cacheDiagnostic) {
+      for (var key in cacheDiagnostic) if (own(cacheDiagnostic, key)) result[key] = cacheDiagnostic[key];
+    }
+    return result;
   }
 
   root[slot] = {arm: arm, armVisualOnly: armVisualOnly,

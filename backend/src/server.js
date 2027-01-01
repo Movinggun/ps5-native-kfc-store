@@ -2,6 +2,7 @@
 
 const http = require("node:http");
 const fs = require("node:fs");
+const { isActiveTransfer } = require("./job-state");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
@@ -288,8 +289,7 @@ function createApp(config) {
   }
 
   function activeTransfers() {
-    return Object.values(state.read().jobs).some(job =>
-      job.phase === "queued" || job.phase === "downloading");
+    return Object.values(state.read().jobs).some(isActiveTransfer);
   }
   function currentV1(snapshot = state.read()) {
     return snapshot.layoutV1 || defaultLayout();

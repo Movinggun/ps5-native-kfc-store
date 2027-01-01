@@ -1,17 +1,19 @@
 "use strict";
 
 const fs = require("node:fs");
-const fsp = require("node:fs/promises");
 const http = require("node:http");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { loadConfig } = require("./config");
+const { parseConfig } = require("./config");
 const { passwordRecord } = require("./auth");
-const { walkPkgs } = require("./pkg");
+const { filesystemRoots, listSubdirectories, inspectDirectory, validateSources,
+  validateManualFolders } = require("./source-folders");
+const { createCatalog } = require("./catalog");
 
 const root = path.resolve(__dirname, "..");
+const DEFAULT_SPEED_MBPS = 10_000;
 const configFile = () => path.resolve(process.env.NATIVE_STORE_CONFIG ||
   path.join(root, "config.json"));
 
@@ -45,39 +47,6 @@ function networkAddresses() {
   return result;
 }
 
-async function inspectDirectory(input, { scanPackages = false } = {}) {
-  if (typeof input !== "string" || !input.trim())
-    return { path: "", readable: false, message: "Choose a folder." };
-  const directory = path.resolve(input.trim());
-  try {
-    const stat = await fsp.stat(directory);
-    if (!stat.isDirectory()) return { path: directory, readable: false,
-      message: "This path is a file, not a folder." };
-    const names = await fsp.readdir(directory, { withFileTypes: true });
-    const result = { path: directory, readable: true,
-      pkgFilesHere: names.filter(item => item.isFile() && /\.pkg$/i.test(item.name)).length,
-      message: "Folder is readable. The scanner also checks subfolders." };
-    if (scanPackages) {
-      let count = 0;
-      let unreadableDirectories = 0;
-      for await (const _file of walkPkgs(directory, 10,
-          () => { unreadableDirectories++; })) {
-        count++;
-        if (count > 1000) break;
-      }
-      result.pkgFilesTotal = Math.min(count, 1000);
-      result.pkgFilesTruncated = count > 1000;
-      result.unreadableDirectories = unreadableDirectories;
-    }
-    return result;
-  } catch (cause) {
-    return { path: directory, readable: false,
-      message: cause.code === "ENOENT" ? "Folder does not exist." :
-        cause.code === "EACCES" || cause.code === "EPERM" ?
-          "This server cannot read the folder. Check permissions or the network share." :
-          "This server cannot open the folder." };
-  }
-}
 
 async function checkOrigin(origin) {
   try {
@@ -181,16 +150,16 @@ function startSetup(onComplete, openBrowser) {
         const current = existingSettings();
         const addresses = networkAddresses();
         const port = current.listen?.port || 4178;
-        const roots = process.platform === "win32" ?
-          "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map(letter => `${letter}:\\`)
-            .filter(drive => fs.existsSync(drive)) : ["/"];
-        return reply(res, 200, { addresses, roots,
+        const packageDirectories = (current.packageDirectories || []).map(row =>
+          path.resolve(path.dirname(configFile()), row.path));
+        return reply(res, 200, { addresses, roots: filesystemRoots(packageDirectories),
           settings: { port, publicOrigin: current.publicOrigin ||
               (addresses[0] ? `http://${addresses[0].address}:${port}` : ""),
-            packageDirectories: (current.packageDirectories || []).map(row => row.path),
-            artworkDirectory: current.artworkDirectories?.[0]?.path || "",
+            packageDirectories,
+            artworkDirectory: current.artworkDirectories?.[0]?.path ?
+              path.resolve(path.dirname(configFile()), current.artworkDirectories[0].path) : "",
             autoApproveConsoles: current.autoApproveConsoles ?? true,
-            defaultSpeedLimitMbps: current.defaultSpeedLimitMbps || 10 },
+            defaultSpeedLimitMbps: current.defaultSpeedLimitMbps ?? DEFAULT_SPEED_MBPS },
           homeDirectory: os.homedir(), platform: process.platform });
       }
       if (req.method !== "POST" || !route.startsWith("/api/setup/"))
@@ -202,21 +171,16 @@ function startSetup(onComplete, openBrowser) {
       if (complete || writing)
         return reply(res, 409, { error: "Setup is already finishing." });
       const input = await readBody(req);
+      if (complete || writing)
+        return reply(res, 409, { error: "Setup is already finishing." });
       if (route === "/api/setup/check-directory") {
         if (typeof input.path !== "string" || input.path.length > 4096)
           return reply(res, 400, { error: "Enter a folder path." });
         return reply(res, 200, await inspectDirectory(input.path,
           { scanPackages: input.scanPackages === true }));
       }
-      if (route === "/api/setup/list-directories") {
-        if (typeof input.path !== "string" || input.path.length > 4096)
-          return reply(res, 400, { error: "Enter a folder path." });
-        const directory = path.resolve(input.path);
-        const entries = (await fsp.readdir(directory, { withFileTypes: true }))
-          .filter(item => item.isDirectory()).map(item => item.name)
-          .sort((a, b) => a.localeCompare(b)).slice(0, 500);
-        return reply(res, 200, { path: directory, parent: path.dirname(directory), entries });
-      }
+      if (route === "/api/setup/list-directories")
+        return reply(res, 200, await listSubdirectories(input.path));
       if (route !== "/api/setup/complete")
         return reply(res, 404, { error: "Not found" });
       writing = true;
@@ -227,16 +191,16 @@ function startSetup(onComplete, openBrowser) {
         if (!Array.isArray(input.packageDirectories) || !input.packageDirectories.length ||
             input.packageDirectories.length > 32)
           throw Object.assign(new Error("Choose at least one package folder."), { status: 400 });
-        const packageDirectories = [];
-        for (const [index, item] of input.packageDirectories.entries()) {
-          if (typeof item !== "string" || !item.trim() || item.length > 4096)
-            throw Object.assign(new Error("Enter a valid package folder."), { status: 400 });
-          const inspected = await inspectDirectory(item.trim());
-          if (!inspected.readable)
-            throw Object.assign(new Error(`Package folder ${index + 1}: ${inspected.message}`), { status: 400 });
-          packageDirectories.push({ id: index ? `packages${index + 1}` : "packages",
-            path: inspected.path });
-        }
+        const current = existingSettings();
+        const previous = new Map((current.packageDirectories || []).map(row =>
+          [row.id, path.resolve(path.dirname(configFile()), row.path)]));
+        const { entries: packageDirectories } = await validateSources(
+          input.packageDirectories.map((item, index) => {
+            const matching = typeof item === "string" && [...previous].find(([, dir]) =>
+              dir === path.resolve(item.trim()));
+            return { id: matching?.[0] || (previous.size ? "" :
+              index ? `packages${index + 1}` : "packages"), path: item };
+          }), previous.keys());
         let artworkDirectories = [];
         if (input.artworkDirectory) {
           if (typeof input.artworkDirectory !== "string" || input.artworkDirectory.length > 4096)
@@ -259,7 +223,6 @@ function startSetup(onComplete, openBrowser) {
         if (networkAddresses().some(item => item.address === requestedOrigin.hostname) &&
             Number(requestedOrigin.port || (requestedOrigin.protocol === "https:" ? 443 : 80)) !== requestedPort)
           throw Object.assign(new Error("The server address port must match the server port above."), { status: 400 });
-        const current = existingSettings();
         const candidate = { ...current,
           listen: { host: "0.0.0.0", port: requestedPort },
           publicOrigin: String(input.publicOrigin || "").trim(),
@@ -272,14 +235,13 @@ function startSetup(onComplete, openBrowser) {
           scan: current.scan || { enabled: true, intervalSeconds: 10,
             settleSeconds: 15, maxDepth: 10 },
           autoApproveConsoles: input.autoApproveConsoles === true,
-          defaultSpeedLimitMbps: Number(input.defaultSpeedLimitMbps) || 10 };
+          defaultSpeedLimitMbps: Number(input.defaultSpeedLimitMbps ?? DEFAULT_SPEED_MBPS) };
         const destination = configFile();
-        const temporary = `${destination}.${process.pid}.setup.tmp`;
-        fs.writeFileSync(temporary, JSON.stringify(candidate, null, 2) + "\n",
-          { flag: "wx", mode: 0o600 });
-        let validated;
-        try { validated = loadConfig(temporary); }
-        finally { fs.rmSync(temporary, { force: true }); }
+        const validated = parseConfig(candidate, destination);
+        if (!validated.scan.enabled) {
+          const { manifest } = createCatalog(validated).load();
+          await validateManualFolders(manifest, validated.packageDirectories, previous);
+        }
         const credentialFile = validated.adminCredentialsFile;
         if (fs.existsSync(credentialFile))
           throw Object.assign(new Error("An admin password already exists. Restart the server."), { status: 409 });

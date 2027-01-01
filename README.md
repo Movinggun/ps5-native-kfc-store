@@ -55,14 +55,17 @@ These measurements are from one console, not a startup-time guarantee.
 - Shows a self-hosted game catalog in the original PlayStation Store interface.
 - Lets an administrator rename, reorder, show, or hide compatible tabs and
   shelves, and choose which games appear in the original Store views.
-- Creates a console ID automatically, with optional group permissions and a
-  default 10 Mb/s download speed limit that an administrator can change.
+- Creates a console ID automatically. Administrators can name each console,
+  assign several permission groups and set its download limit. New setups
+  default to 10,000 Mb/s. Existing limits stay in place.
 - Serves signed package downloads and reports install and queue status to the
   native client.
 - Finds PS4 and PS5 PKGs in folders you configure, reads their embedded
   metadata and artwork, and groups base games, updates, and add-ons.
-- Lets an administrator rescan folders and correct a package's name, type, or
-  game grouping when its metadata needs adjustment.
+- Lets an administrator add or remove package folders while the server runs,
+  filter the catalog by platform or folder, and correct package metadata.
+- Shows live download speeds and lets administrators cancel individual
+  transfers. A temporary disconnect leaves the transfer resumable.
 - Supports optional, operator-supplied game notes and cover or hero art in a
   configurable metadata folder, plus game title and visibility edits.
 - Saves layout drafts separately from the published Store and keeps revision
@@ -75,14 +78,14 @@ These measurements are from one console, not a startup-time guarantee.
 1. Download the matching backend archive and `NativeStore.elf` from the
    [latest release](https://github.com/Movinggun/ps5-native-kfc-store/releases),
    then extract the backend archive on a PC or server your PS5 can reach.
-   Choose the ZIP on Windows or the tar.gz on Linux. Linux needs
-   [Node.js 22.13 or newer](https://nodejs.org/) installed first.
-2. On Windows, double-click **`start-store.cmd`**. On Linux, open a terminal in
+   Choose the ZIP on Windows or the tar.gz on Linux or macOS. On Linux or
+   macOS, install [Node.js 22.13 or newer](https://nodejs.org/) with npm first.
+2. On Windows, double-click **`start-store.cmd`**. On Linux or macOS, open a terminal in
    the extracted folder and run **`node start.js`**. On Windows, the launcher
    downloads a verified local Node.js runtime if needed; no administrator
    rights are needed. The launcher also installs missing server dependencies.
    Keep its window open while using the Store.
-3. On Windows, complete the setup page that opens in your browser. On Linux,
+3. On Windows, complete the setup page that opens in your browser. On Linux or macOS,
    open the one-time setup link printed in the terminal. Create an admin
    password, select your PKG folders, and choose the LAN address for the PS5.
    The backend detects your packages and builds the catalog automatically.

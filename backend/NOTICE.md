@@ -13,6 +13,12 @@ The `store-ems-projection.js`, `store-projection.js`, `native-store-layout.js`, 
 the same workspace. The project source is distributed under GPL-3.0 in
 `LICENSE`.
 
+The admin interface, source management, Windows download pacing and PS4
+metadata improvements incorporate work and ideas from
+[ElNino-Devs' fork](https://github.com/ElNino-Devs/ps5-native-kfc-store-14xx/tree/6921bd79548525f1cae3aa698f73853a5fae2383).
+The integration retains this server's own authentication, authorization,
+resumable transfer handling and catalog publication rules.
+
 The PKG scanner and metadata reader are adapted from the KFC Shop backend in
 this workspace. Their PS4 and PS5 package table parsing draws on the published
 [PKG Viewer parser](https://github.com/Loopayeh/pkg-viewer) and

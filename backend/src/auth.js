@@ -134,6 +134,9 @@ function createAuth(state, config) {
   function updateConsole(id, patch) {
     const existing = state.read().consoles[id];
     if (!existing) return null;
+    if (patch.name !== undefined && (typeof patch.name !== "string" ||
+        patch.name.trim().length > 80 || /[\x00-\x1f\x7f]/.test(patch.name)))
+      throw Object.assign(new Error("Use a console name of up to 80 characters"), { status: 400 });
     if (patch.speedLimitMbps !== undefined &&
         (!Number.isInteger(patch.speedLimitMbps) || patch.speedLimitMbps < 1 ||
          patch.speedLimitMbps > 10000))
@@ -153,6 +156,7 @@ function createAuth(state, config) {
       const row = data.consoles[id];
       if (row.revoked)
         throw Object.assign(new Error("Console is revoked"), { status: 409 });
+      if (patch.name !== undefined) row.name = patch.name.trim();
       for (const key of ["approved", "revoked", "speedLimitMbps", "permissions", "groups"])
         if (patch[key] !== undefined) row[key] = patch[key];
       if (patch.approved === false || patch.revoked === true) {
@@ -164,7 +168,7 @@ function createAuth(state, config) {
     });
   }
   function publicConsole(row) {
-    return { consoleId: row.consoleId, approved: row.approved,
+    return { consoleId: row.consoleId, name: row.name ?? "", approved: row.approved,
       revoked: row.revoked, speedLimitMbps: row.speedLimitMbps,
       permissions: row.permissions, groups: row.groups,
       effectivePermissions: [...permissions(row)],

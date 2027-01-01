@@ -2,6 +2,7 @@
 
 const http = require("node:http");
 const fs = require("node:fs");
+const os = require("node:os");
 const { isActiveTransfer } = require("./job-state");
 const path = require("node:path");
 const crypto = require("node:crypto");
@@ -19,7 +20,10 @@ const { applyScanOverrides } = require("./catalog-overrides");
 const { isSafeCatalogChangeDuringTransfers,
   publishableManifestDuringTransfers } = require("./catalog-publish");
 const { createAuth } = require("./auth");
-const { inspectDirectory, checkOrigin } = require("./setup");
+const { checkOrigin } = require("./setup");
+const { inspectDirectory, inspectSources, sourceCounts, sourceRevision,
+  filesystemRoots, listSubdirectories } = require("./source-folders");
+const { changeSources } = require("./source-change");
 const { createInstalls } = require("./installs");
 const { createCompatibilityReport } = require("./compatibility-report");
 const { syntheticProductId } = require("./store-ems-projection");
@@ -93,12 +97,16 @@ function withoutGameEdits(game) {
   return Object.fromEntries(Object.entries(game).filter(([key]) =>
     !EDITABLE_GAME_FIELDS.includes(key)));
 }
-function catalogOverridesFromEdit(input, discovered) {
+function catalogOverridesFromEdit(input, discovered, previous) {
   if (!input || input.version !== 1 || !Array.isArray(input.games) ||
       input.games.length !== discovered.games.length)
     error("Automatic catalog edits must keep every discovered game and package");
   const byId = new Map(discovered.games.map(game => [game.id, game]));
   const overrides = Object.create(null);
+  // Editing the current inventory must not delete saved changes for games
+  // whose source is temporarily offline, removed or grouped elsewhere.
+  for (const [id, edits] of Object.entries(previous || {}))
+    if (!byId.has(id)) overrides[id] = edits;
   for (const game of input.games) {
     const original = byId.get(game?.id);
     if (!original || !isDeepStrictEqual(withoutGameEdits(game),
@@ -137,7 +145,7 @@ function createApp(config) {
   }
   const auth = createAuth(state, config);
   const installs = createInstalls(state, catalog, config);
-  const scanner = scanEnabled ? createCatalogScanner(config, catalog.read().manifest) : null;
+  let scanner = scanEnabled ? createCatalogScanner(config, catalog.read().manifest) : null;
   const enrichment = config.artworkEnrichment === true ?
     createArtworkEnrichment({ dir: config.enrichedArtworkDirectory ||
       path.join(config.dataDirectory, "artwork-enrichment"), origin: config.origin,
@@ -218,6 +226,7 @@ function createApp(config) {
   }
   let discoveredManifest = null;
   let refreshInFlight = null;
+  let sourceChange = null;
   let lastStockFallbackRevision;
   let catalogWatcher = null;
 
@@ -362,6 +371,7 @@ function createApp(config) {
   }
   async function refreshCatalog(force = false) {
     if (!scanner) error("Automatic package scanning is disabled", 409);
+    while (sourceChange) await sourceChange.catch(() => {});
     if (refreshInFlight) return refreshInFlight;
     refreshInFlight = (async () => {
       const result = await scanner.scan({ force });
@@ -411,7 +421,39 @@ function createApp(config) {
     finally { refreshInFlight = null; }
   }
 
-  catalogWatcher = scanner ? createCatalogWatcher(config, () => refreshCatalog()) : null;
+  async function refreshFromWatcher() {
+    // A change that arrives after the scanner has visited its folder must
+    // trigger another pass, even if another scan is still running.
+    if (refreshInFlight) await refreshInFlight.catch(() => {});
+    return refreshCatalog();
+  }
+  async function saveSources({ sources, revision }) {
+    if (sourceChange) error("Package folders are already being updated", 409);
+    if (typeof revision !== "string") error("A package folder revision is required");
+    if (revision !== sourceRevision(config.packageDirectories))
+      error("Package folders changed. Reload before saving.", 409);
+    sourceChange = (async () => {
+      // An old scan must finish before a new scanner can inherit its cache.
+      // A failed scan should not prevent replacing an offline folder.
+      if (refreshInFlight) await refreshInFlight.catch(() => {});
+      return changeSources({ config, state, catalog, scanner, sources,
+        onChange: refreshFromWatcher,
+        validateProjection: next => projection({ headers: { "x-kfc-native-layout": "2" } }, true, next),
+        publish(nextScanner, watcher, result) {
+          catalogWatcher?.close();
+          catalogWatcher = watcher;
+          scanner = nextScanner;
+          discoveredManifest = result?.manifest || null;
+          catalogWatcher?.observe(result.stats);
+        } });
+    })();
+    try {
+      const result = await sourceChange;
+      refreshArtwork();
+      return result;
+    } finally { sourceChange = null; }
+  }
+  catalogWatcher = scanner ? createCatalogWatcher(config, refreshFromWatcher) : null;
   const watchReady = catalogWatcher?.start().catch(cause =>
     console.warn("Catalog watcher startup failed; periodic scans remain active:", cause));
   const initialScan = scanner ? refreshCatalog().catch(cause => {
@@ -564,8 +606,8 @@ function createApp(config) {
       return res.end(bytes);
     }
     const adminAsset = /^\/admin\/assets\/([A-Za-z0-9._-]+\.(?:js|css))$/.exec(route);
-    if (method === "GET" &&
-        (route === "/admin" || route === "/admin/" || adminAsset)) {
+    const adminPage = /^\/admin(?:\/(?:overview|sources|catalog|native-store|downloads|consoles))?\/?$/.test(route);
+    if (method === "GET" && (adminPage || adminAsset)) {
       const name = adminAsset ? path.join("assets", adminAsset[1]) : "index.html";
       const file = path.resolve(__dirname, "../web", name);
       let contents;
@@ -585,6 +627,13 @@ function createApp(config) {
 
   async function adminRoutes(req, res, route, method) {
     requireAdmin(req);
+    const adminCancel = /^\/api\/admin\/installs\/([a-f0-9-]{36})\/cancel$/.exec(route);
+    if (method === "POST" && adminCancel) {
+      requireEmpty(await body(req));
+      const job = installs.cancelAsAdmin(adminCancel[1]);
+      if (!job) error("Install job not found", 404);
+      return send(res, 200, { job });
+    }
     if (route === "/api/admin/installs" && method === "GET")
       return send(res, 200, { items: installs.listAll() });
     if (route === "/api/admin/compatibility-report" && method === "POST") {
@@ -607,15 +656,30 @@ function createApp(config) {
       });
       return res.end(archive);
     }
-    if (route === "/api/admin/setup/status" && method === "GET") {
-      const directories = await Promise.all([...config.packageDirectories].map(
-        async ([id, dir]) => ({ id, ...(await inspectDirectory(dir)) })));
+    if (route === "/api/admin/sources/list-directories" && method === "POST")
+      return send(res, 200, await listSubdirectories((await body(req)).path));
+    if (route === "/api/admin/sources/check-directory" && method === "POST") {
+      const input = await body(req);
+      return send(res, 200, await inspectDirectory(input.path,
+        { scanPackages: input.scanPackages === true, maxDepth: config.scan?.maxDepth }));
+    }
+    if (route === "/api/admin/sources" && method === "PUT")
+      return send(res, 200, await saveSources(await body(req)));
+    if ((route === "/api/admin/setup/status" || route === "/api/admin/sources") && method === "GET") {
+      const snapshot = catalog.read();
+      const scan = scanner?.status() || null;
+      const folders = config.packageDirectories;
+      const directories = sourceCounts(await inspectSources(folders), snapshot);
+      if (route === "/api/admin/sources")
+        return send(res, 200, { sources: directories, revision: sourceRevision(folders),
+          roots: filesystemRoots(folders.values()),
+          homeDirectory: os.homedir(), platform: process.platform, scanEnabled });
       const origin = await checkOrigin(config.origin);
       return send(res, 200, { publicOrigin: config.origin,
-        directories, origin,
-        scan: scanner?.status() || null,
-        games: catalog.read().games.length,
-        packages: catalog.read().packages.size });
+        directories, origin, scan, games: snapshot.games.length,
+        packages: snapshot.packages.size,
+        ps5Packages: directories.reduce((n, row) => n + row.ps5Packages, 0),
+        ps4Packages: directories.reduce((n, row) => n + row.ps4Packages, 0) });
     }
     if (route === "/api/admin/scan" && method === "GET") {
       if (!scanner) error("Automatic package scanning is disabled", 409);
@@ -635,6 +699,7 @@ function createApp(config) {
           applyScanOverrides(discoveredManifest, {}, state.read().packageOverrides || {}) : null });
     if (route === "/api/admin/catalog" && method === "PUT") {
       const input = await body(req);
+      if (sourceChange) error("Wait for package folders to finish updating", 409);
       if (input.revision !== state.read().catalogRevision)
         error("Catalog changed; reload before saving", 409);
       if (activeTransfers())
@@ -644,7 +709,7 @@ function createApp(config) {
       const scannedBase = scanner ? applyScanOverrides(discoveredManifest, {},
         state.read().packageOverrides || {}) : null;
       const overrides = scanner ? catalogOverridesFromEdit(input.catalog,
-        scannedBase) : null;
+        scannedBase, state.read().catalogOverrides) : null;
       const next = scanner ? applyScanOverrides(discoveredManifest, overrides,
         state.read().packageOverrides || {}) : input.catalog;
       const proposed = catalog.compile(next);
@@ -662,9 +727,10 @@ function createApp(config) {
     if (packageEdit && method === "PATCH") {
       if (!scanner) error("Package corrections require automatic scanning", 409);
       if (!discoveredManifest) error("Wait for the first package scan", 409);
+      const input = await body(req);
+      if (sourceChange) error("Wait for package folders to finish updating", 409);
       if (activeTransfers())
         error("Wait for active package transfers before editing a package", 409);
-      const input = await body(req);
       if (!Object.keys(input).length ||
           Object.keys(input).some(key => !["type", "title", "gameId"].includes(key)))
         error("Package edit accepts type, title, and gameId");
@@ -692,6 +758,11 @@ function createApp(config) {
       refreshArtwork();
       const revision = state.update(data => {
         data.packageOverrides = allOverrides;
+        data.packageOverrideSources ??= {};
+        if (allOverrides[original.id]) {
+          const id = original.file.directory;
+          data.packageOverrideSources[original.id] = { id, path: config.packageDirectories.get(id) };
+        } else delete data.packageOverrideSources[original.id];
         return ++data.catalogRevision;
       });
       return send(res, 200, { revision,
@@ -895,8 +966,8 @@ function createApp(config) {
     if (scanTimer) clearInterval(scanTimer);
     catalogWatcher?.close();
   });
-  return { server, state, catalog, auth, installs, scanner, initialScan,
-    watchReady, catalogWatcher, refreshCatalog };
+  return { server, state, catalog, auth, installs, initialScan, watchReady, refreshCatalog,
+    get scanner() { return scanner; }, get catalogWatcher() { return catalogWatcher; } };
 }
 
 function startConfigured(config = loadConfig()) {

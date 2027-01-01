@@ -37,20 +37,20 @@ or PKGs are included. Bring your own authorized packages and the matching
    **`start-store.cmd`**. If Node.js is missing or older than 22.13, the
    launcher downloads and verifies official Node.js 24.24.0 into an ignored
    `.runtime` folder beside the launcher. This first launch needs internet
-   access, but no administrator rights. On Linux, install
-   [Node.js](https://nodejs.org/) **22.13 or newer**, open a terminal in the
+   access, but no administrator rights. On Linux or macOS, install
+   [Node.js](https://nodejs.org/) **22.13 or newer** with npm, open a terminal in the
    extracted folder, and run `node start.js` (or `npm start`). The launcher
    installs missing server dependencies automatically.
-2. On a new server, Windows opens the setup page in your browser. A Linux or
-   headless NAS prints a **one-time setup link** in the terminal; open that
-   link in a browser on your private network. The link expires when setup
-   finishes. This page uses a temporary port; the PS5 should use the address
+2. On a new server, Windows opens the setup page in your browser. Linux,
+   macOS and headless NAS servers print a **one-time setup link** in the
+   terminal. Open that link on your private network. It expires when setup
+   finishes. This page uses a temporary port. The PS5 should use the address
    shown after setup, usually on port 4178.
 3. Choose an admin password, browse to one or more package folders on the
    server, and use **Check** to confirm each folder is readable. Choose the
    LAN address your PS5 can reach. The wizard shows detected addresses and
    starts the server automatically when you select **Create my Store**.
-4. Sign in to the admin page with that password. **Overview → Setup check**
+4. Sign in to the admin page with that password. **Overview → Server and folders**
    shows whether your folders are readable, whether the server answers at
    the PS5 address, and how many packages the scanner has found. Put your own
    PKGs in a selected folder and choose **Rescan folders** or wait for the
@@ -85,13 +85,15 @@ custom folders, and optional artwork.
   games, pools, and pinned products. A separate draft editor supports more
   flexible designs and checks whether they fit the native Store before
   publishing.
-- Stable console IDs with passwordless enrollment. New consoles can be approved
-  automatically, with a default **10 Mb/s** download limit. An administrator can
-  change approval, speed, permissions, and groups for each console.
+- Stable console IDs with optional automatic approval. New setups default to
+  a **10,000 Mb/s** limit. Existing config values and registered consoles keep
+  their own limits. A limit is a ceiling, and actual speeds depend on the
+  network and storage. Download rates in **MB/s** use eight bits per byte.
 - Automatic recursive PKG discovery from named folders in `config.json`. The
   scanner reads embedded metadata, groups base games, updates, and add-ons,
-  and extracts embedded art. It checks again every 30 seconds by default and
-  waits for changed files to settle before indexing them. No media location is
+  and extracts embedded art. Filesystem events trigger scans, with periodic
+  checks as a fallback. The scanner waits for changed files to settle before
+  indexing them. No media location is
   compiled into the server. Package IDs stay stable across scans because they
   derive from the configured directory ID and relative file path.
 - Up to 1,000 packages in the generated catalog, subject to the native Store's
@@ -108,6 +110,18 @@ custom folders, and optional artwork.
   editor as the full KFC backend, with automatic previews and revision history.
   It also shows scan progress, discovered packages, console access, and a
   Downloads page with live transfer rates in MB/s.
+
+### Testing alongside an existing server
+
+Extract the test build to its own directory and choose an unused port. Give
+it its own configuration, catalog, data and artwork cache directories. Both
+instances can read the same package folders. Never run two servers against
+the same writable state. Leave the existing server running while testing.
+
+On a NAS, use the package paths visible to the server process. A container
+needs the corresponding folders mounted inside it. A Windows service needs
+access under its own account, including access to any network shares. For a
+share missing from the folder picker, paste the full path and choose **Check**.
 
 ### Screenshots from the working native Store overlay
 
@@ -167,8 +181,10 @@ For example, the server's config might include:
 
 For each PKG, the scanner reads the package's own title ID, content ID,
 platform, version, and type. It groups a base game with its updates and add-ons
-by title ID. Where present, it uses the embedded icon and background art.
-Metadata missing from a PKG is left blank; the server does not invent it.
+by title ID. The scanner checks embedded icons and background art. For PS4
+packages it also checks localized and unnamed artwork entries when the
+preferred image is missing or invalid. The editor can preview a catalog
+before artwork arrives. A successful scan only confirms catalog recognition.
 `settleSeconds` is the minimum age of a new or changed file before it is read;
 `intervalSeconds` is the time between routine scans. Filesystem changes prompt
 an earlier scan, and a file still being copied is checked again when its settle
@@ -266,32 +282,49 @@ ID should be shown in the Store UI; the secret and bearer stay native-side.
 
 Open `/admin` in a browser and enter the password chosen during setup. The
 server gives the browser a temporary admin session token and keeps it in this
-tab's session storage so a refresh does not sign you out; **Sign out**
-removes it. The sidebar has **Overview**, **Catalog**, **Native Store**, and
-**Consoles**:
+tab's session storage so a refresh does not sign you out. **Sign out**
+removes it. Each sidebar page has a direct URL, such as `/admin/downloads`.
 
 1. **Overview** shows setup checks, folder readability, server reachability,
    scan progress, and counts. Choose **Rescan folders** after adding packages,
    or wait for the automatic scan.
-2. **Catalog** lists the detected games. Search for a title, choose **Edit
-   game** to change its display title, description, genres, visibility, or
-   local art, and choose **Correct package** to fix a package type, title, or
-   grouping. The scanner continues to supply package identity and file paths.
-3. **Native Store** starts with the published layout used by the original
+2. **Sources** lists folders with separate PS4 and PS5 counts. Use **Add
+   folder**, browse or paste a server path, then **Save & rescan**. The
+   server checks the folders and starts watching the new locations while
+   it runs. Removing a source leaves its files on disk. With automatic
+   scanning disabled, **Save folders** validates existing manual references.
+3. **Catalog** shows ten games per page. Search by name or ID and filter by
+   platform or source. **Edit game** opens separate **Game details** and
+   **Packages** forms. Save each form that you changed. With scanning enabled
+   you can correct a package's title, type or grouping here.
+4. **Native Store** starts with the published layout used by the original
    Store. Drag tabs and shelves into place, click the full Store preview to
-   edit a banner or shelf, and choose featured and pinned games. Choose
+   edit a banner or shelf, and choose featured and pinned games. **Show live
+   preview** keeps a preview above the editor. Choose
    **Publish layout** after the preview validates your changes. Choose
-   **Open draft editor** for flexible layouts, then **Save draft** and
+   **Open flexible draft** for flexible layouts, then **Save draft** and
    **Publish to current Store**. The draft editor also lets you restore a
    previous published revision.
-4. **Consoles** lets you approve devices, set download speeds, assign browsing
-   and download permissions, and manage permission groups. If a console shows
+5. **Downloads** shows pending jobs and the 100 most recent finished jobs.
+   An interrupted request can resume with a valid ticket. **Cancel** stops the
+   selected transfer permanently after confirmation. It leaves the package
+   file on disk and other downloads running.
+6. **Consoles** lets you name devices, approve them, choose a speed preset
+   or enter a custom limit, and assign permissions. A console receives its
+   direct permissions plus those of every group it belongs to. If a console shows
    the ordinary blank Store, choose **Collect compatibility report**, enter
    its private LAN IP address, and download the redacted status ZIP. FTP must
    be running on the console at port `2121`. The ZIP contains status counters,
    not Store bundle files. New clients provide a session marker in `session.txt`
    and `support.txt`. If those markers differ, the ZIP labels the older fields
    stale or unverified instead of presenting them as the current report.
+
+Use distinct, non-overlapping source folders. Keep the same source name and
+relative path to retain package IDs. If a folder has package corrections,
+use a different name for a different library. Finish or explicitly cancel
+any pending download that uses a folder before removing it. Other folders
+can be added during a transfer. If another admin saved first, copy your
+pending changes before choosing **Discard and reload**.
 
 The native Store still renders through its existing section views; the editor
 checks whether a draft fits those views before allowing publication. Reload

@@ -2,13 +2,12 @@
 
 const fsp = require("node:fs/promises");
 const path = require("node:path");
-const { inspectPkg, walkPkgs } = require("./pkg");
+const { inspectPkg, walkPkgs, validTitleId, validContentId } = require("./pkg");
 const { mediaRef, packageId, verifyInside } = require("./catalog");
 const { compareCatalogPackages } = require("./catalog-order");
+const { resolveRoots } = require("./source-folders");
 
 const MAX_PACKAGES = 1000;
-const CONTENT_ID = /^[\x21-\x7e]{17,47}$/;
-const TITLE_IDS = { PS5: /^PPSA\d{5}$/, PS4: /^CUSA\d{5}$/ };
 
 function cleanTitle(value, fallback) {
   const title = String(value || "").replace(/[\x00-\x1f\x7f]/g, " ").trim();
@@ -16,11 +15,9 @@ function cleanTitle(value, fallback) {
 }
 
 function validPackage(pkg) {
-  if (pkg.metadataStatus !== "parsed" || !TITLE_IDS[pkg.platform]?.test(pkg.titleId) ||
-      !CONTENT_ID.test(pkg.contentId) || pkg.contentId[6] !== "-" ||
-      pkg.contentId[16] !== "_" || !["base", "update", "dlc"].includes(pkg.kind))
-    return false;
-  return pkg.kind !== "base" || pkg.contentId.slice(7, 16) === pkg.titleId;
+  return pkg.metadataStatus === "parsed" && validTitleId(pkg.platform, pkg.titleId) &&
+    ["base", "update", "dlc"].includes(pkg.kind) &&
+    validContentId(pkg.contentId, pkg.titleId, pkg.kind);
 }
 
 function packageRecord(ref, pkg, firstSeenAt) {
@@ -120,7 +117,7 @@ async function manifestFrom(entries, metadataDirectory) {
   return { version: 1, games };
 }
 
-function createCatalogScanner(config, seedManifest = null) {
+function createCatalogScanner(config, seedManifest = null, previous = null) {
   if (!(config.packageDirectories instanceof Map) ||
       !config.generatedArtworkDirectory || !config.artworkDirectories?.has("scanned"))
     throw new Error("Auto-scan requires named package roots and a generated artwork directory");
@@ -161,14 +158,15 @@ function createCatalogScanner(config, seedManifest = null) {
     }
     return seeded;
   }
-  let cache = seedCache(seedManifest);
+  let cache = previous?.cache || seedCache(seedManifest);
+  let realRoots = previous?.realRoots || new Map();
   let current = null;
   let last = { status: "idle", total: 0, indexed: 0, pending: 0, skipped: 0,
     errors: 0, unavailableRoots: 0, unreadableDirectories: 0,
     packageCount: 0, gameCount: 0, truncated: 0, nextPendingAt: null,
     startedAt: null, finishedAt: null, error: "" };
 
-  async function run(force) {
+  async function run(force, artDirectory) {
     const stats = { ...last, status: "scanning", total: 0, indexed: 0,
       pending: 0, skipped: 0, errors: 0, unavailableRoots: 0,
       unreadableDirectories: 0, truncated: 0, nextPendingAt: null,
@@ -180,9 +178,14 @@ function createCatalogScanner(config, seedManifest = null) {
       stats.nextPendingAt = stats.nextPendingAt === null ? due :
         Math.min(stats.nextPendingAt, due);
     }
-    await fsp.mkdir(generatedArt, { recursive: true });
+    await fsp.mkdir(artDirectory, { recursive: true });
+    const resolved = await resolveRoots(config.packageDirectories, { allowOffline: true });
     const next = new Map();
     for (const { directory, root } of roots) {
+      const real = resolved.get(directory);
+      const previousRoot = realRoots.get(directory);
+      const canReuse = !previousRoot || !real || previousRoot === real;
+      if (!real && previousRoot) resolved.set(directory, previousRoot);
       const files = [];
       let sourceFailed = false;
       try {
@@ -207,7 +210,7 @@ function createCatalogScanner(config, seedManifest = null) {
           stats.skipped++; continue;
         }
         const id = packageId(ref);
-        const old = cache.get(id);
+        const old = canReuse && cache.get(id);
         try {
           const linkStat = await fsp.lstat(full);
           if (!linkStat.isFile() || linkStat.isSymbolicLink()) {
@@ -225,7 +228,7 @@ function createCatalogScanner(config, seedManifest = null) {
             retryPendingAt(stat.mtimeMs + settleMs);
             continue;
           }
-          const pkg = await inspectPkg(realFile, relative, stat, generatedArt, { id });
+          const pkg = await inspectPkg(realFile, relative, stat, artDirectory, { id });
           const after = await fsp.lstat(full);
           if (!after.isFile() || after.isSymbolicLink() ||
               after.size !== stat.size || after.mtimeMs !== stat.mtimeMs ||
@@ -259,7 +262,7 @@ function createCatalogScanner(config, seedManifest = null) {
       }
       // A directory outage or parse error must not erase previously indexed
       // packages in that source. Install serving rechecks the file separately.
-      if (sourceFailed)
+      if (sourceFailed && canReuse)
         for (const [id, item] of cache)
           if (item.directory === directory && !next.has(id)) next.set(id, item);
     }
@@ -273,8 +276,9 @@ function createCatalogScanner(config, seedManifest = null) {
       throw Object.assign(new Error("More than 1000 packages were found; retaining the previous catalog"),
         { status: 413 });
     }
-    cache = next;
     const manifest = await manifestFrom(all, config.metadataDirectory);
+    cache = next;
+    realRoots = resolved;
     stats.packageCount = all.length;
     stats.gameCount = manifest.games.length;
     stats.finishedAt = new Date().toISOString();
@@ -290,16 +294,26 @@ function createCatalogScanner(config, seedManifest = null) {
     return { manifest, stats: { ...stats } };
   }
 
-  function scan({ force = false } = {}) {
+  function scan({ force = false, artDirectory = generatedArt } = {}) {
     if (current) return current;
-    current = run(!!force).catch(error => {
+    current = run(!!force, artDirectory).catch(error => {
       last = { ...last, status: "error", finishedAt: new Date().toISOString(),
         error: error.message };
       throw error;
     });
     return current.finally(() => { current = null; });
   }
-  return { scan, status: () => ({ ...last }) };
+  function forSources(candidate) {
+    // Package IDs deliberately depend on the source name and relative file.
+    // A repointed source can have those same IDs for entirely different data.
+    const retained = new Set(roots.filter(({ directory, root }) =>
+      candidate.packageDirectories.get(directory) === root).map(item => item.directory));
+    return createCatalogScanner(candidate, null, {
+      cache: new Map([...cache].filter(([, item]) => retained.has(item.directory))),
+      realRoots: new Map([...realRoots].filter(([id]) => retained.has(id)))
+    });
+  }
+  return { scan, forSources, status: () => ({ ...last }) };
 }
 
 module.exports = { createCatalogScanner };

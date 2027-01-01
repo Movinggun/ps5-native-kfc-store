@@ -50,8 +50,12 @@ function accountDeliveredBytes(row, offset, size) {
   row.phase = "downloading";
 }
 
+function pending(row) {
+  return row && (row.phase === "queued" || row.phase === "downloading");
+}
+
 function accountFinishedResponse(row) {
-  if (row.phase !== "canceled" && row.bytes >= row.total)
+  if (pending(row) && row.bytes >= row.total)
     row.phase = "submitted";
 }
 
@@ -91,7 +95,8 @@ function createTransferRateTracker(now = () => Date.now()) {
 // Carry fractional milliseconds between chunks. Rounding each 64 KiB chunk
 // up to one millisecond would cap a 1000 Mb/s account near 65 MB/s.
 function createTransferPacer(now = () => performance.now(),
-    sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+    sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+    minSleepMs = 1) {
   const reservedUntil = new Map();
   return async function pace(ownerId, speedLimitMbps, bytes) {
     const bytesPerSecond = speedLimitMbps * 1_000_000 / 8;
@@ -99,9 +104,9 @@ function createTransferPacer(now = () => performance.now(),
     const start = Math.max(stamp, reservedUntil.get(ownerId) || stamp);
     reservedUntil.set(ownerId, start + bytes / bytesPerSecond * 1000);
     const wait = start - stamp;
-    // Sub-millisecond debt remains in reservedUntil until enough accrues for
-    // a timer. Round the wait down; the residual remains on the next deadline.
-    if (wait >= 1) await sleep(Math.floor(wait));
+    // Accumulate short delays on the per-console deadline. A Windows timer
+    // may sleep for a whole tick even when asked for only one millisecond.
+    if (wait >= minSleepMs) await sleep(Math.floor(wait));
   };
 }
 
@@ -118,7 +123,8 @@ function createInstalls(state, catalog, config) {
     { flag: "wx", mode: 0o600 });
   const key = fs.readFileSync(keyFile);
   if (key.length !== 32) throw new Error("Invalid ticket signing key");
-  const pace = createTransferPacer();
+  const pace = createTransferPacer(undefined, undefined,
+    process.platform === "win32" ? 20 : 1);
   const active = new Map();
   const rates = createTransferRateTracker();
   function sign(payload) {
@@ -146,7 +152,7 @@ function createInstalls(state, catalog, config) {
       speedBytesPerSecond: row.phase === "downloading" && !row.stalled ?
         rates.get(row.id) : 0,
       progress: row.total ? Math.min(100, Math.floor(row.bytes * 100 / row.total)) : 0,
-      stalled: !!row.stalled, canCancel: row.phase === "queued" || row.phase === "downloading",
+      stalled: !!row.stalled, canCancel: pending(row),
       error: row.error || "" };
   }
   async function start(packageId, owner) {
@@ -155,6 +161,9 @@ function createInstalls(state, catalog, config) {
     let verified;
     try { verified = await verifyInside(pkg.file, config.packageDirectories); }
     catch { bad("Package file is unavailable", 503); }
+    // A folder change can finish while the filesystem check is in flight.
+    if (catalog.read().packages.get(packageId)?.file.full !== pkg.file.full)
+      bad("Package source changed. Refresh the catalog and retry.", 409);
     const total = verified.stat.size;
     if (!Number.isSafeInteger(total) || total <= 0) bad("Invalid package size", 409);
     const id = crypto.randomUUID();
@@ -185,14 +194,27 @@ function createInstalls(state, catalog, config) {
       .slice(0, 100).map(view);
   }
   function listAll() {
+    // Pending jobs can block a folder change. Keep those controls reachable
+    // even after more than 100 newer transfers have finished.
+    let history = 0;
     return Object.values(state.read().jobs)
-      .sort((a, b) => b.createdAt - a.createdAt).slice(0, 100)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .filter(row => pending(row) || ++history <= 100)
       .map(row => ({ ...view(row), consoleId: row.ownerId }));
   }
   function cancel(id, owner) {
     const row = state.read().jobs[id];
     if (!row || row.ownerId !== owner.consoleId) return null;
-    if (!["queued", "downloading"].includes(row.phase)) bad("Install cannot be canceled", 409);
+    return cancelJob(id);
+  }
+  function cancelAsAdmin(id) {
+    const row = state.read().jobs[id];
+    if (!row) return null;
+    const result = row.phase === "canceled" ? view(row) : cancelJob(id);
+    return { ...result, consoleId: row.ownerId };
+  }
+  function cancelJob(id) {
+    if (!pending(state.read().jobs[id])) bad("Install cannot be canceled", 409);
     const result = state.update(data => {
       data.jobs[id].phase = "canceled";
       data.jobs[id].stalled = false;
@@ -205,7 +227,8 @@ function createInstalls(state, catalog, config) {
   }
   function record(id, offset, size) {
     const row = state.read().jobs[id];
-    if (!row || row.phase === "canceled") bad("Download canceled", 409);
+    if (row?.phase === "submitted") return; // An overlapping request finished first.
+    if (!pending(row)) bad("Download is no longer active", 409);
     const before = row.bytes;
     accountDeliveredBytes(row, offset, size);
     rates.record(id, before, row.bytes);
@@ -235,7 +258,7 @@ function createInstalls(state, catalog, config) {
     try { media = await verifyInside(pkg.file, config.packageDirectories); }
     catch {
       row = currentRow();
-      if (row && row.phase !== "canceled") {
+      if (pending(row)) {
         row.phase = "failed";
         row.error = "Package file is unavailable";
       }
@@ -245,11 +268,16 @@ function createInstalls(state, catalog, config) {
     row = currentRow();
     if (!row || row.phase === "canceled" || row.phase === "failed")
       bad("Package ticket is unavailable", 403);
+    if (catalog.read().packages.get(packageId)?.file.full !== pkg.file.full)
+      bad("Package source changed. Refresh the catalog and retry.", 409);
     if (media.stat.size !== row.total || media.stat.mtimeMs !== row.mtimeMs) {
-      row.phase = "failed";
-      row.error = "Package changed since ticket was issued";
-      state.save();
-      bad(row.error, 409);
+      const message = "Package changed since ticket was issued";
+      if (pending(row)) {
+        row.phase = "failed";
+        row.error = message;
+        state.save();
+      }
+      bad(message, 409);
     }
     const range = parseRange(req.headers.range, row.total);
     if (!range) {
@@ -289,7 +317,7 @@ function createInstalls(state, catalog, config) {
     const disconnected = () => {
       if (!res.writableFinished) {
         const current = currentRow();
-        if (current && current.phase !== "canceled" && current.phase !== "failed") {
+        if (pending(current)) {
           current.phase = "downloading";
           current.stalled = true;
           current.error = "Transfer interrupted; the client can resume";
@@ -314,14 +342,14 @@ function createInstalls(state, catalog, config) {
       res.end();
       await flushed;
       const current = currentRow();
-      if (current) {
+      if (pending(current)) {
         accountFinishedResponse(current);
         current.stalled = false;
         current.error = "";
       }
     } catch (cause) {
       const current = currentRow();
-      if (current && current.phase !== "canceled") {
+      if (pending(current)) {
         if (sourceError) {
           current.phase = "failed";
           current.stalled = false;
@@ -346,7 +374,7 @@ function createInstalls(state, catalog, config) {
       }
     }
   }
-  return { start, job, list, listAll, cancel, serve };
+  return { start, job, list, listAll, cancel, cancelAsAdmin, serve };
 }
 
 module.exports = { createInstalls, parseRange, mergeRange,

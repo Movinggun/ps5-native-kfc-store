@@ -1,3 +1,6 @@
 # Keep manifest hashes stable across Windows and Linux checkouts.
 client/** text=auto eol=lf
 backend/src/native-store-overlay-planner.js text eol=lf
+# Vite injects LF-delimited asset tags into the source HTML on every platform.
+backend/admin-app/index.html text eol=lf
+backend/web/** text eol=lf

@@ -21,7 +21,7 @@ function directoryMap(value, label, base, minimum = 1) {
     configError(`${label} must contain ${minimum}–32 named directories`);
   const result = new Map();
   for (const item of value) {
-    if (!item || !ID.test(item.id) || typeof item.path !== "string" ||
+    if (!item || typeof item.id !== "string" || !ID.test(item.id) || typeof item.path !== "string" ||
         !item.path.trim() || result.has(item.id)) configError(`invalid ${label} entry`);
     result.set(item.id, path.resolve(base, item.path));
   }
@@ -54,8 +54,11 @@ function scanConfig(value) {
 function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
     path.resolve(__dirname, "../config.json")) {
   const absolute = path.resolve(file);
+  return parseConfig(JSON.parse(fs.readFileSync(absolute, "utf8")), absolute);
+}
+
+function parseConfig(input, absolute) {
   const base = path.dirname(absolute);
-  const input = JSON.parse(fs.readFileSync(absolute, "utf8"));
   if (!input || typeof input !== "object" || Array.isArray(input)) configError("expected an object");
   const host = input.listen?.host;
   const port = input.listen?.port;
@@ -101,7 +104,7 @@ function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
   if (typeof campaignArtwork !== "boolean")
     configError("campaignArtwork must be a boolean");
   return {
-    host, port, origin: origin.origin, adminToken,
+    configFile: absolute, host, port, origin: origin.origin, adminToken,
     dataDirectory,
     adminCredentialsFile: path.join(dataDirectory, "admin-password.json"),
     catalogFile: path.resolve(base, input.catalogFile),
@@ -115,4 +118,4 @@ function loadConfig(file = process.env.NATIVE_STORE_CONFIG ||
   };
 }
 
-module.exports = { loadConfig };
+module.exports = { loadConfig, parseConfig, ID };

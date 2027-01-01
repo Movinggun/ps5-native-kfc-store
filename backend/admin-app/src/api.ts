@@ -215,7 +215,17 @@ export const api = {
   adminLogin: (password: string) => request<{ token: string; expiresAt: string }>(
     '/api/admin/login', { method: 'POST', body: json({ password }) }),
   downloadCompatibilityReport,
-  setupStatus: () => request<SetupStatus>('/api/admin/setup/status'),
+  setupStatus: (signal?: AbortSignal) => request<SetupStatus>('/api/admin/setup/status', { signal }),
+  sources: () => request<SourcesResponse>('/api/admin/sources'),
+  updateSources: (revision: string, sources: Array<{ id?: string; path: string }>) =>
+    request<{ revision: string; sources: PackageSource[]; scan: ScanStatus | null }>('/api/admin/sources',
+      { method: 'PUT', body: json({ revision, sources }) }),
+  listDirectories: (path: string) =>
+    request<{ path: string; parent: string; entries: string[] }>('/api/admin/sources/list-directories',
+      { method: 'POST', body: json({ path }) }),
+  checkDirectory: (path: string, scanPackages = true) =>
+    request<DirectoryCheckResult>('/api/admin/sources/check-directory',
+      { method: 'POST', body: json({ path, scanPackages }) }),
   nativeStoreLayout: () => request<NativeStoreLayoutResponse>('/api/admin/native-store/layout'),
   nativeStoreLayoutHistory: () => request<NativeStoreLayoutHistory>('/api/admin/native-store/layout/history'),
   rollbackNativeStoreLayout: (nativeRevision: number, sourceRevision: number) =>
@@ -261,6 +271,8 @@ export const api = {
   updatePackage: (id: string, patch: Record<string, unknown>) =>
     request<unknown>(`/api/admin/packages/${encodeURIComponent(id)}`, { method: 'PATCH', body: json(patch) }),
   consoles: () => request<{ items: StoreConsole[] }>('/api/admin/consoles'),
+  cancelInstall: (id: string) => request<{ job: AdminInstall }>(
+    `/api/admin/installs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: json({}) }),
   installs: () => request<{ items: AdminInstall[] }>('/api/admin/installs'),
   updateConsole: (id: string, patch: Record<string, unknown>) =>
     request<{ console: StoreConsole }>(`/api/admin/consoles/${encodeURIComponent(id)}`,
@@ -284,14 +296,44 @@ export interface ScanStatus {
   startedAt?: string | null;
   finishedAt?: string | null;
 }
+export interface PackageSource {
+  id: string;
+  path: string;
+  readable: boolean;
+  pkgFilesHere?: number;
+  message: string;
+  indexedPackages?: number;
+  ps5Packages?: number;
+  ps4Packages?: number;
+}
+export interface SourcesResponse {
+  revision: string;
+  sources: PackageSource[];
+  roots: string[];
+  homeDirectory: string;
+  platform: string;
+  scanEnabled: boolean;
+}
+export interface DirectoryCheckResult {
+  path: string;
+  readable: boolean;
+  pkgFilesHere?: number;
+  pkgFilesTotal?: number;
+  ps5Packages?: number;
+  ps4Packages?: number;
+  pkgFilesTruncated?: boolean;
+  unreadableDirectories?: number;
+  message: string;
+}
 export interface SetupStatus {
   publicOrigin: string;
-  directories: Array<{ id: string; path: string; readable: boolean;
-    pkgFilesHere?: number; message: string }>;
+  directories: PackageSource[];
   origin: { reachable: boolean; message: string };
   scan: ScanStatus | null;
   games: number;
   packages: number;
+  ps5Packages?: number;
+  ps4Packages?: number;
 }
 export interface CatalogPackage {
   id: string;
@@ -302,10 +344,12 @@ export interface CatalogPackage {
   sizeBytes?: number;
   contentId?: string;
   titleId?: string;
+  file?: { directory: string; path: string };
 }
 export interface CatalogGame {
   id: string;
   title: string;
+  platform?: string;
   description?: string;
   genres?: string[];
   hidden?: boolean;
@@ -321,6 +365,7 @@ export interface CatalogAdmin {
   artworkRoots: string[];
 }
 export interface StoreConsole {
+  name: string;
   consoleId: string;
   approved: boolean;
   revoked: boolean;
@@ -331,6 +376,7 @@ export interface StoreConsole {
   createdAt: string;
   lastSeenAt?: string | null;
 }
+export const shortConsoleId = (id: string) => id.length > 13 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
 export interface AdminInstall {
   id: string;
   consoleId: string;
@@ -342,6 +388,7 @@ export interface AdminInstall {
   progress: number;
   speedBytesPerSecond: number;
   stalled: boolean;
+  canCancel: boolean;
   error: string;
 }
 export interface StoreGroup {

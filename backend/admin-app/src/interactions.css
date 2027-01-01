@@ -1,0 +1,67 @@
+/* Keep the native input for label clicks, focus and Space-key activation. */
+input[type="checkbox"][role="switch"] {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  min-height: 0;
+  padding: 2px;
+  margin: 0;
+  border: 1px solid #72809a;
+  border-radius: 999px;
+  background: #34425c;
+  cursor: pointer;
+}
+input[role="switch"]::before {
+  content: "";
+  margin-inline-start: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #e8efff;
+}
+input[type="checkbox"][role="switch"]:checked {
+  border-color: #9ab8ff;
+  background: #4368b9;
+}
+input[role="switch"]:checked::before { margin-inline-start: calc(100% - 14px); }
+input[role="switch"]:disabled { opacity: .55; cursor: not-allowed; }
+label:has(input[role="switch"]:enabled) { cursor: pointer; }
+
+:is(a[href], summary):focus-visible {
+  outline: 2px solid #95b4ff;
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  :is(button:enabled, a[href], summary):hover { filter: brightness(1.13); }
+  :is(input, select, textarea):enabled:hover { border-color: #728bb9; }
+}
+
+:is(button:enabled, a[href], summary, .permission-option:has(input:enabled)):active {
+  filter: brightness(.91);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(button, a[href], summary, input, select, textarea, .permission-option) {
+    transition: background-color 160ms ease, border-color 160ms ease,
+      color 160ms ease, box-shadow 160ms ease, filter 140ms ease;
+  }
+  input[role="switch"]::before { transition: margin-inline-start 160ms ease; }
+  .console-disclosure { transition: grid-template-rows 180ms ease, opacity 180ms ease; }
+  .editor-overlay {
+    animation: admin-reveal 170ms ease-out;
+  }
+  @keyframes admin-reveal {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+}
+
+@media (forced-colors: active) {
+  input[type="checkbox"][role="switch"] { forced-color-adjust: none; background: Canvas; border-color: ButtonText; }
+  input[role="switch"]::before { background: ButtonText; }
+  input[type="checkbox"][role="switch"]:checked { background: Highlight; border-color: Highlight; }
+  input[role="switch"]:checked::before { background: HighlightText; }
+}

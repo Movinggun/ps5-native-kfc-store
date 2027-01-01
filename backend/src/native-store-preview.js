@@ -9,7 +9,21 @@ const overlay = require("./native-store-overlay-planner");
 const { previewLayout } = require("./native-store-layout");
 
 function previewNativeLayout(layout, storeSafe, products, origin) {
-  const safe = { ...storeSafe, nativeStoreLayout: layout };
+  // The slot planner needs a media identity for every card, even while a
+  // newly scanned title has no artwork. Keep this local to the editor and
+  // return an empty URL so the browser renders its ordinary empty-art state.
+  const placeholders = new Set();
+  const categoryPages = storeSafe.categoryPages.map(page => ({ ...page,
+    products: page.products.map(product => {
+      if (product.media?.images?.length) return product;
+      const url = origin + "/admin/missing-art/" + product.id;
+      placeholders.add(url);
+      return { ...product, media: { ...product.media,
+        images: [{ url, type: "GAMEHUB_COVER_ART", metadata: {} }] } };
+    })
+  }));
+  const safe = { ...storeSafe, nativeStoreLayout: layout, categoryPages,
+    categoryResponse: categoryPages[0] };
   const plan = overlay.buildDraftPlan(stockShape, safe);
   const effective = plan.nativeStoreLayout || layout;
   const preview = previewLayout(effective, products);
@@ -22,7 +36,7 @@ function previewNativeLayout(layout, storeSafe, products, origin) {
   const productsByView = new Map(products.map(product =>
     [overlay.detailViewId(product.id), product]));
   const productsByMediaUrl = new Map();
-  for (const page of storeSafe.categoryPages || []) {
+  for (const page of categoryPages) {
     for (const source of page.products || []) {
       const product = productsById.get(source.id);
       if (!product) continue;
@@ -46,7 +60,7 @@ function previewNativeLayout(layout, storeSafe, products, origin) {
       shapes.set(`${tab.slug}/${section.slug}`, views.get(viewId));
     }
   }
-  const localUrl = url => typeof url === "string" &&
+  const localUrl = url => placeholders.has(url) ? "" : typeof url === "string" &&
     url.startsWith(`${origin}/`) ? url.slice(origin.length) : url;
   const productForSlot = slot => {
     const id = /^EMS_VIEW:([0-9a-f-]{36})$/i.exec(slot?.link || "")?.[1];

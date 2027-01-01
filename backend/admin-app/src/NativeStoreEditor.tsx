@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, GripVertical, Heart, LoaderCircle, MoreHorizontal, RefreshCw, RotateCcw, Save, Search, ShoppingCart, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Columns3, Layers, LayoutDashboard, Monitor, GripVertical, Heart, LoaderCircle, MoreHorizontal, RefreshCw, RotateCcw, Save, Search, ShoppingCart, Trash2 } from 'lucide-react';
+import { useUnsavedChanges } from './drafts';
+import StorePreviewWorkspace from './StorePreviewWorkspace';
+import StoreEditorNavigation, { type EditorTask } from './StoreEditorNavigation';
 import { api, ApiError } from './api';
 import type { NativeStoreLayout, NativeStoreLayoutResponse, NativeStorePreviewTab,
   NativeStoreProduct, NativeStoreSection, NativeStoreTab } from './api';
@@ -128,7 +131,7 @@ function StoreCanvas({ tabs, tab, preview, selectedSectionKey, onTab, onSection 
                   className={`native-store-screen-discover-card ${focusedBySection[section.key] === index ? 'current' : ''}`}
                   key={card.productId || card.url} aria-label={`Preview ${card.label}`}
                   onClick={() => setFocusedBySection(current => ({ ...current, [section.key]: index }))}>
-                  <img src={card.url} loading="lazy" alt="" />
+                  {card.url && <img src={card.url} loading="lazy" alt="" />}
                   <span>{card.label}</span>
                 </button>)}
               </span>
@@ -161,6 +164,8 @@ function StoreCanvas({ tabs, tab, preview, selectedSectionKey, onTab, onSection 
               <span className="native-store-screen-slide-state">
                 Browser preview · slide {slideIndex + 1} of {slides.length}
               </span>
+              {!section.mediaSlots?.some(slot => slot.url && (!slot.group || slot.group === slide.id)) &&
+                <span className="native-store-art-notice">{slide.product?.name || section.title} · No artwork yet</span>}
               {(section.mediaSlots || []).filter(slot => slot.url &&
                 (slot.focusable || !slot.group || slot.group === slide.id)).map((slot, index) => {
                 const target = slides.findIndex(item => item.id === slot.group);
@@ -208,7 +213,7 @@ function StoreCanvas({ tabs, tab, preview, selectedSectionKey, onTab, onSection 
           <section key={section.key}
             className={`native-store-screen-stock-section ${selected ? 'selected' : ''}`}
             style={{ aspectRatio: `1920 / ${sectionHeight}` }}>
-            {section.mediaSlots.map((slot, index) => <img key={index}
+            {section.mediaSlots.map((slot, index) => slot.url && <img key={index}
               className="native-store-screen-stock-image" src={slot.url} alt=""
               style={{ left: `${slot.offsetX / 19.2}%`, top: `${slot.offsetY / sectionHeight * 100}%`,
                 width: `${slot.width / 19.2}%`, height: `${slot.height / sectionHeight * 100}%`,
@@ -236,6 +241,7 @@ function StoreCanvas({ tabs, tab, preview, selectedSectionKey, onTab, onSection 
 }
 
 export default function NativeStoreEditor() {
+  const [task, setTask] = useState<EditorTask>('preview');
   const [source, setSource] = useState<NativeStoreLayoutResponse | null>(null);
   const [layout, setLayout] = useState<NativeStoreLayout | null>(null);
   const [activeTabId, setActiveTabId] = useState('');
@@ -258,7 +264,6 @@ export default function NativeStoreEditor() {
   const [draftView, setDraftView] = useState(false);
   const [dragging, setDragging] = useState<{ kind: 'tab' | 'section' | 'pin'; id: string } | null>(null);
   const [dropTarget, setDropTarget] = useState('');
-  const previewRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const catalogRevisionRef = useRef<number | null>(null);
   const liveRef = useRef({ source, layout, busy, loading, draftView,
@@ -267,6 +272,7 @@ export default function NativeStoreEditor() {
     activeTabId, activeSectionKey };
 
   function selectSection(key: string) {
+    setTask('sections');
     setActiveSectionKey(key);
     window.requestAnimationFrame(() => workspaceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }
@@ -377,6 +383,7 @@ export default function NativeStoreEditor() {
   }, [signature, source, previewRequest, draftView]);
   useEffect(() => { setProductSearch(''); setExcludeSearch(''); }, [activeTabId, activeSectionKey]);
   const dirty = !!source && signature !== JSON.stringify(source.activeLayout || source.layout);
+  useUnsavedChanges(dirty);
   const tabs = layout?.tabs || [];
   const activeTab = tabs.find(tab => tab.id === activeTabId);
   const visibleTabs = tabs.filter(tab => tab.visible);
@@ -547,26 +554,33 @@ export default function NativeStoreEditor() {
   if (loading && !layout) return <div className="inline-loading"><LoaderCircle className="spin" size={19} /> Loading native Store layout…</div>;
   if (!layout || !source) return <div className="alert">{error || 'Native Store layout is unavailable.'} <button onClick={() => void load()}>Retry</button></div>;
   return <div className="native-store-editor">
-    <div className="surface-panel native-store-intro">
-      <div><span className="eyebrow">NATIVE PLAYSTATION STORE</span><h3>Design your Store</h3>
-        <p>Choose a tab, click a banner or shelf in the preview, then edit its content below. Drag tabs, shelves and pinned games to reorder them.</p>
+    <header className="surface-panel store-editor-bar">
+      <div><div className="layout-title"><LayoutDashboard size={18} aria-hidden="true" /><h2>Store layout</h2>
+          {dirty && <small className="layout-dirty">Unpublished changes</small>}</div>
+
         <small>{source.activeLayoutSource === 'v2-stock' ? 'Current Store uses a published flexible layout' :
           source.activeLayoutSource === 'v1-fallback' ? 'Current Store is using its compatibility layout' :
           'Current Store layout'} · compatibility revision {source.revision}{source.updatedAt ? ` · ${new Date(source.updatedAt).toLocaleString()}` : ''}</small>
       </div>
-      <div className="native-store-actions">
-        <button className="btn btn-soft btn-small" onClick={() => {
+      <div className="store-editor-bar-actions">
+        <button className="btn btn-soft btn-small" disabled={dirty || locked}
+          title={dirty ? 'Publish or discard changes before opening the draft' : 'Edit a separate draft or restore a revision'}
+          onClick={() => setDraftView(true)} data-focusable><Layers size={15} />Open flexible draft</button>
+        {dirty && <button className="btn btn-soft btn-small" disabled={locked}
+          onClick={() => { applyPublished(source); setError(''); setNotice('Discarded unpublished changes.'); }}>Discard changes</button>}
+        <button className="btn btn-primary btn-small" onClick={() => void publish()} disabled={!canPublish} data-focusable>{busy ? <LoaderCircle className="spin" size={16} /> : <Save size={16} />} {busy ? 'Publishing…' : 'Publish layout'}</button>
+      </div>
+      <details className="store-layout-options"><summary>Layout options</summary>
+        <div><button className="btn btn-soft btn-small" onClick={() => {
           if (!dirty || window.confirm('Discard your unpublished changes and reload the published layout?')) void load();
         }} disabled={locked} data-focusable><RefreshCw size={16} /> Reload</button>
         <button className="btn btn-soft btn-small" onClick={() => {
           if (dirty && !window.confirm('Replace your changes with the original Store layout?')) return;
           setLayout(source.defaults); setNotice('Original layout loaded as a draft.');
-        }} disabled={locked} data-focusable><RotateCcw size={16} /> Original layout</button>
-        {dirty && <button className="btn btn-soft btn-small" disabled={locked}
-          onClick={() => { applyPublished(source); setError(''); setNotice('Discarded unpublished changes.'); }}>Discard changes</button>}
-        <button className="btn btn-primary btn-small" onClick={() => void publish()} disabled={!canPublish} data-focusable>{busy ? <LoaderCircle className="spin" size={16} /> : <Save size={16} />} {busy ? 'Publishing…' : 'Publish layout'}</button>
-      </div>
-    </div>
+        }} disabled={locked} data-focusable><RotateCcw size={16} /> Original layout</button></div>
+      </details>
+    </header>
+    <StoreEditorNavigation task={task} onChange={setTask} />
     {error && <div className="alert" role="alert">{error}</div>}
     {notice && <div className="native-store-notice" role="status"><Check size={16} />{notice}</div>}
     {remoteChanged && <div className="native-store-v2-stale" role="status">
@@ -574,7 +588,6 @@ export default function NativeStoreEditor() {
     </div>}
     {source.activeSource === 'v2' && <div className="native-store-v2-stale" role="status">
       <span>The preview starts from the layout currently sent to your PS5. Publishing changes here makes this edited layout active and replaces the published flexible layout.</span>
-      <button className="btn btn-soft btn-small" disabled={dirty || locked} onClick={() => setDraftView(true)}>Open flexible draft</button>
     </div>}
     {!!source.missingProductIds?.length && <div className="native-store-v2-stale" role="status">
       {source.missingProductIds.length} {source.missingProductIds.length === 1 ? 'package is' : 'packages are'} no longer in the catalog. The editor and Store omit those selections.
@@ -582,24 +595,26 @@ export default function NativeStoreEditor() {
     {previewError && <div className="alert" role="alert">{previewError}{' '}
       <button className="btn btn-soft btn-small" disabled={locked} onClick={() => setPreviewRequest(n => n + 1)}>Retry preview</button>
     </div>}
-    <div className="surface-panel native-store-live-preview" ref={previewRef}>
-      <div className="native-store-heading"><div><span className="eyebrow">SERVER LAYOUT PREVIEW</span><h3>{activeTab?.label || 'Store'} preview</h3></div>
+    <StorePreviewWorkspace previewOnly={task === 'preview'} preview={<div className="surface-panel native-store-live-preview">
+      <div className="native-store-heading"><h3><Monitor size={17} aria-hidden="true" />{activeTab?.label || 'Store'} preview</h3>
         <span role="status">{remoteChanged ? 'Backend changed · reload' :
           syncUnavailable ? 'Backend check unavailable' :
           previewing || previewSignature !== signature ? 'Updating preview…' :
           previewError ? 'Preview needs correction' : dirty ? 'Unpublished changes' : 'Published snapshot'}</span>
       </div>
-      <p>Shows the backend's tabs, artwork and games in saved Store slots. Slide and card focus selected here are local to this browser; your PS5 may show another selection until you navigate it.
-        {activeTabId === 'BROWSE' && <> Browse uses a saved PS5 layout. Its shelves may have different card counts, positions and order on your console until that console's layout is captured.</>}
-      </p>
-      {lastCheckedAt && <small className="native-store-preview-checked">Backend checked {new Date(lastCheckedAt).toLocaleTimeString()}</small>}
+      <details className="layout-preview-info">
+        <summary>About this preview</summary>
+        <p>Tabs, artwork, and games come from the backend. The focused card and slide are local to this browser.
+          {activeTabId === 'BROWSE' && ' Browse uses a saved layout. Shelf order, positions, and card counts can differ on your PS5.'}</p>
+        {lastCheckedAt && <small>Backend checked {new Date(lastCheckedAt).toLocaleTimeString()}</small>}
+      </details>
       <StoreCanvas tabs={tabs} tab={activeTab} preview={previewTab}
         selectedSectionKey={activeSection?.key || ''}
         onTab={id => { setActiveTabId(id); setActiveSectionKey(''); }}
         onSection={selectSection} />
-    </div>
-    <div className="surface-panel native-store-tabs-panel" inert={locked}>
-      <div className="native-store-heading"><h3>Tabs</h3><span role="status">{loading ? 'Loading…' : busy ? 'Publishing…' :
+    </div>}>
+    <div className="surface-panel native-store-tabs-panel layout-task-panel" hidden={task !== 'tabs'} inert={locked}>
+      <div className="native-store-heading"><h3><Columns3 size={16} aria-hidden="true" />Store tabs</h3><span role="status">{loading ? 'Loading…' : busy ? 'Publishing…' :
         previewing ? 'Checking layout…' : previewError ? 'Fix the preview before publishing' :
           dirty ? 'Unpublished changes' : 'Current Store'}</span></div>
       <div className="native-store-order" aria-label="Store tab order">
@@ -623,13 +638,12 @@ export default function NativeStoreEditor() {
         <button className="btn btn-soft btn-small" disabled={activeTab.visible && visibleTabs.length === 1}
           title={activeTab.visible && visibleTabs.length === 1 ? 'Keep at least one tab visible' : undefined}
           onClick={() => editTab(activeTab.id, { visible: !activeTab.visible })}>
-          {activeTab.visible ? <><Trash2 size={15} /> Remove tab</> : <><RotateCcw size={15} /> Restore tab</>}
+          {activeTab.visible ? <><Trash2 size={15} /> Hide tab</> : <><RotateCcw size={15} /> Show tab</>}
         </button>
       </div>}
-      <p className="native-store-help">Removed tabs and shelves stay here so you can restore them. Keep one tab and one shelf or banner per visible tab.</p>
+      <p className="native-store-help">Drag tabs to reorder them or use the arrow buttons. Keep at least one tab visible.</p>
     </div>
-    <details className="surface-panel native-store-placements" inert={locked}>
-      <summary>Place one game across multiple shelves</summary>
+    <section className="surface-panel native-store-placements layout-task-panel" hidden={task !== 'placements'} inert={locked}>
       <div className="native-store-heading"><h3>Place a package across the Store</h3><span>Featured, pinned, or hidden in each existing section</span></div>
       <label className="native-store-placement-picker">Package
         <select value={placementProductId} onChange={event => setPlacementProductId(event.target.value)}>
@@ -644,7 +658,7 @@ export default function NativeStoreEditor() {
           const hiddenHere = section.excludedProductIds.includes(placementProduct.id);
           const lastRequiredPin = pinnedHere && !section.includeNew && section.visible && tab.visible && section.pinnedProductIds.length === 1;
           return <div key={section.key} className="native-store-placement-row">
-            <button className="native-store-placement-section" onClick={() => { setActiveTabId(tab.id); setActiveSectionKey(section.key); }} title="Open section settings">
+            <button className="native-store-placement-section" onClick={() => { setActiveTabId(tab.id); selectSection(section.key); }} title="Open section settings">
               <strong>{section.title}</strong><small>{tab.label}{!tab.visible || !section.visible ? ' · hidden' : ''}</small>
             </button>
             {!catalogOnlySections.has(section.key) && <button aria-pressed={featuredHere} onClick={() => togglePlacement(section.key, 'featured')}>Featured</button>}
@@ -653,9 +667,13 @@ export default function NativeStoreEditor() {
           </div>;
         }))}</div>
       </>}
-    </details>
-    <div className="native-store-workspace" inert={locked} ref={workspaceRef}>
-      <div className="surface-panel native-store-section-list"><div className="native-store-heading"><h3>Shelves &amp; banners</h3><span>{activeTab?.label}</span></div>
+    </section>
+    <div className="layout-task-panel store-shelf-tool" hidden={task !== 'sections'} ref={workspaceRef}>
+      <label className="store-tab-picker">Store tab<select value={activeTabId} onChange={event => {
+        setActiveTabId(event.target.value); setActiveSectionKey('');
+      }}>{tabs.map(tab => <option key={tab.id} value={tab.id}>{tab.label}</option>)}</select></label>
+    <div className="native-store-workspace" inert={locked}>
+      <div className="surface-panel native-store-section-list"><div className="native-store-heading"><h3><Layers size={16} aria-hidden="true" />Shelves &amp; banners</h3><span>{activeTab?.label}</span></div>
         {sections.map((section, index) => <div key={section.key}
           className={`native-store-section-row ${activeSection?.key === section.key ? 'selected' : ''} ${!section.visible ? 'removed' : ''} ${dropTarget === `section:${section.key}` ? 'drop-target' : ''}`}
           draggable={!locked} onDragStart={event => startDrag(event, 'section', section.key)}
@@ -671,12 +689,11 @@ export default function NativeStoreEditor() {
         </div>)}
       </div>
       {activeSection && <div className="surface-panel native-store-section-editor"><div className="native-store-heading"><h3>{activeSection.title}</h3>
-        <button className="btn btn-soft btn-small" onClick={() => previewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>View Store preview</button>
         <button className="btn btn-soft btn-small"
           disabled={activeSection.visible && visibleSections.length === 1}
           title={activeSection.visible && visibleSections.length === 1 ? 'Keep at least one section in this tab' : undefined}
           onClick={() => { setActiveSectionKey(activeSection.key); editSection(activeSection.key, { visible: !activeSection.visible }); }}>
-          {activeSection.visible ? <><Trash2 size={15} /> Remove section</> : <><RotateCcw size={15} /> Restore section</>}
+          {activeSection.visible ? <><Trash2 size={15} /> Hide section</> : <><RotateCcw size={15} /> Show section</>}
         </button></div>
         <div className="native-store-fields">
           <label>Section label<input value={activeSection.title} maxLength={80} onChange={event => editSection(activeSection.key, { title: event.target.value })} /></label>
@@ -687,12 +704,14 @@ export default function NativeStoreEditor() {
             <label>Artwork for this section<select value={activeSection.artworkMode} onChange={event => editSection(activeSection.key, { artworkMode: event.target.value as NativeStoreSection['artworkMode'] })}><option value="auto">Best fit for each image slot</option><option value="campaign">Campaign artwork</option><option value="hero">Game background</option><option value="cover">Game cover</option></select></label>
           </> : <small>This section uses catalog cards. Choose games with the package controls below.</small>}
           {hasDescriptionSlot && <label>Banner description<textarea value={activeSection.summary} maxLength={280} rows={3} placeholder="Use the game description" onChange={event => editSection(activeSection.key, { summary: event.target.value })} /></label>}
-          <div className="native-store-divider" />
+          <h4>Game selection</h4>
           <label>Shelf source<select value={activeSection.pool} onChange={event => editSection(activeSection.key, { pool: event.target.value as NativeStoreSection['pool'] })}>{pools.map(pool => <option key={pool.value} value={pool.value}>{pool.label}</option>)}</select></label>
           <label>Shelf maximum<input type="number" min={1} max={100} value={activeSection.limit ?? ''} placeholder={activeSection.pool !== 'auto' || fullCatalogSections.has(activeSection.key) ? 'All matching packages' : 'Automatic'} onChange={event => editSection(activeSection.key, { limit: event.target.value === '' ? null : Number(event.target.value) })} /></label>
           <small>Leave blank for {fullCatalogSections.has(activeSection.key) ? 'all matching packages.' : 'the original shelf size.'} Enter 1–100 to set a maximum.</small>
-          <label className="native-store-check"><input type="checkbox" checked={activeSection.includeNew} onChange={event => editSection(activeSection.key, { includeNew: event.target.checked })} /> Fill remaining spaces automatically</label>
+          <label className="native-store-check"><input type="checkbox" role="switch" checked={activeSection.includeNew} onChange={event => editSection(activeSection.key, { includeNew: event.target.checked })} /> Fill remaining spaces automatically</label>
           <small>{activeSection.includeNew ? 'Pinned games appear first. Turn this off to show only your pinned games.' : 'Only pinned games appear. Pin at least one package.'}</small>
+          <details className="shelf-game-options"><summary>Pinned games ({activeSection.pinnedProductIds.length})</summary>
+          <div className="native-store-fields">
           <label>Find a package to pin<input value={productSearch} onChange={event => setProductSearch(event.target.value)} placeholder="Search the live catalog" /></label>
           <label>Add pinned package<select value="" disabled={activeSection.pinnedProductIds.length >= 12} onChange={event => { if (event.target.value && !activeSection.pinnedProductIds.includes(event.target.value)) editSection(activeSection.key, { pinnedProductIds: [...activeSection.pinnedProductIds, event.target.value], excludedProductIds: activeSection.excludedProductIds.filter(id => id !== event.target.value) }); }}><option value="">{activeSection.pinnedProductIds.length >= 12 ? '12 pinned packages maximum' : 'Choose a package…'}</option>{productOptions.filter(product => !activeSection.pinnedProductIds.includes(product.id)).map(product => <option key={product.id} value={product.id}>{productLabel(product)}</option>)}</select></label>
            {activeSection.pinnedProductIds.length > 0 && <div className="native-store-pins">{activeSection.pinnedProductIds.map((id, index) => <div key={id}
@@ -703,14 +722,17 @@ export default function NativeStoreEditor() {
              onDragEnd={() => { setDragging(null); setDropTarget(''); }}>
              <GripVertical size={15} className="native-store-drag-handle" aria-hidden="true" />
              <span>{index + 1}. {productsById.get(id)?.name || 'Package removed from catalog'}</span><button aria-label="Move pin up" disabled={index === 0} onClick={() => editSection(activeSection.key, { pinnedProductIds: move(activeSection.pinnedProductIds, index, -1) })}><ArrowUp size={15} /></button><button aria-label="Move pin down" disabled={index === activeSection.pinnedProductIds.length - 1} onClick={() => editSection(activeSection.key, { pinnedProductIds: move(activeSection.pinnedProductIds, index, 1) })}><ArrowDown size={15} /></button><button onClick={() => editSection(activeSection.key, { pinnedProductIds: activeSection.pinnedProductIds.filter(item => item !== id) })}>Remove</button></div>)}</div>}
-          <div className="native-store-divider" />
+          </div></details>
+          <details className="shelf-game-options"><summary>Hidden games ({activeSection.excludedProductIds.length})</summary>
+          <div className="native-store-fields">
           <label>Find a package to hide from this section<input value={excludeSearch} onChange={event => setExcludeSearch(event.target.value)} placeholder="Search the live catalog" /></label>
           <label>Hide package from this section<select value="" disabled={activeSection.excludedProductIds.length >= 50} onChange={event => { if (event.target.value && !activeSection.excludedProductIds.includes(event.target.value)) editSection(activeSection.key, { excludedProductIds: [...activeSection.excludedProductIds, event.target.value] }); }}><option value="">{activeSection.excludedProductIds.length >= 50 ? '50 hidden packages maximum' : 'Choose a package…'}</option>{excludeOptions.filter(product => !activeSection.excludedProductIds.includes(product.id) && !activeSection.pinnedProductIds.includes(product.id) && product.id !== activeSection.featuredProductId).map(product => <option key={product.id} value={product.id}>{productLabel(product)}</option>)}</select></label>
           {activeSection.excludedProductIds.length > 0 && <div className="native-store-pins">{activeSection.excludedProductIds.map(id => <div key={id}><span>{productsById.get(id)?.name || 'Package removed from catalog'}</span><button onClick={() => editSection(activeSection.key, { excludedProductIds: activeSection.excludedProductIds.filter(item => item !== id) })}>Show again</button></div>)}</div>}
+          </div></details>
         </div>
       </div>}
       <div className="surface-panel native-store-preview">
-        <div className="native-store-heading"><h3>Content preview</h3>
+        <div className="native-store-heading"><h3><Monitor size={16} aria-hidden="true" />Content preview</h3>
           <span>{hidden ? 'Removed' : previewSection ? `${displayItems.length} packages` : previewError ? 'Needs correction' : 'Checking…'}</span>
         </div>
         {hidden ? <p className="native-store-help">Restore this {activeTab?.visible ? 'section' : 'tab'} to show it in the Store.</p> :
@@ -748,12 +770,7 @@ export default function NativeStoreEditor() {
           </>}
       </div>
     </div>
-    <div className="native-store-footer">
-      <div><strong>Flexible layout draft</strong>
-        <p className="native-store-help">{dirty ? 'Publish or discard your changes before editing a separate draft.' :
-          'Use the draft editor to experiment with custom layouts or restore a previous revision. Only compatible drafts can publish to this Store.'}</p>
-      </div>
-      <button className="btn btn-soft btn-small" disabled={dirty || locked} onClick={() => setDraftView(true)} data-focusable>Open draft editor</button>
     </div>
+    </StorePreviewWorkspace>
   </div>;
 }

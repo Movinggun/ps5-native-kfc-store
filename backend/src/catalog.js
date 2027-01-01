@@ -4,10 +4,10 @@ const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { validTitleId, validContentId } = require("./pkg");
 
 const GAME_ID = /^[A-Za-z0-9_-]{3,80}$/;
 const PACKAGE_ID = /^[a-f0-9]{24}$/;
-const CONTENT_ID = /^[\x21-\x7e]{17,47}$/;
 const ROOT_ID = /^[a-z][a-z0-9_-]{0,39}$/;
 const ART_EXT = /\.(png|jpe?g|webp)$/i;
 
@@ -103,7 +103,7 @@ async function verifyInside(ref, directories) {
 
 function createCatalog(config) {
   let snapshot;
-  function compile(input) {
+  function compile(input, packageDirectories = config.packageDirectories) {
     if (!input || input.version !== 1 || !Array.isArray(input.games) ||
         input.games.length > 1000) invalid("Catalog must have version 1 and at most 1000 games");
     const games = [], packages = new Map(), artwork = new Map(), gameIds = new Set();
@@ -132,18 +132,16 @@ function createCatalog(config) {
       for (const rawPackage of raw.packages) {
         if (!rawPackage || !["base", "update", "dlc"].includes(rawPackage.type))
           invalid(`Invalid package type for ${raw.id}`);
-        const file = mediaRef(rawPackage.file, config.packageDirectories, /\.pkg$/i);
+        const file = mediaRef(rawPackage.file, packageDirectories, /\.pkg$/i);
         const id = rawPackage.id || packageId(file);
         if (!PACKAGE_ID.test(id) || packages.has(id)) invalid("Invalid or repeated package ID");
         const titleId = string(rawPackage.titleId, "title ID", 9);
         const contentId = string(rawPackage.contentId, "content ID", 47);
         const packagePlatform = rawPackage.platform || platform;
         if (!["PS4", "PS5"].includes(packagePlatform)) invalid("Invalid package platform");
-        if (!new RegExp(`^${packagePlatform === "PS5" ? "PPSA" : "CUSA"}\\d{5}$`).test(titleId))
+        if (!validTitleId(packagePlatform, titleId))
           invalid("Title ID does not match package platform");
-        if (!CONTENT_ID.test(contentId) || contentId[6] !== "-" ||
-            contentId[16] !== "_" ||
-            (rawPackage.type === "base" && contentId.slice(7, 16) !== titleId))
+        if (!validContentId(contentId, titleId, rawPackage.type))
           invalid("Invalid or mismatched content ID");
         if (Buffer.byteLength(path.basename(file.file), "utf8") > 255)
           invalid("Package filename exceeds the native installer limit");
@@ -229,7 +227,14 @@ function createCatalog(config) {
     snapshot = next;
     return next;
   }
-  return { load, write, compile, read: () => snapshot };
+  function stageSources(input, directories) {
+    const next = compile(input, directories);
+    return { next, publish() {
+      config.packageDirectories = directories;
+      snapshot = next;
+    } };
+  }
+  return { load, write, compile, stageSources, read: () => snapshot };
 }
 
 module.exports = { createCatalog, verifyInside, mediaRef, packageId };

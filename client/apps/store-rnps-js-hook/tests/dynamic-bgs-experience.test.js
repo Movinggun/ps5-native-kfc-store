@@ -286,6 +286,28 @@ test('a declined second Store source cannot uninstall the first committed graph'
   assert.equal(h.context.mock.fullCommitted, true);
 });
 
+test('a committed deferred graph hands a second source its cache without rearming first view', async () => {
+  const h = harness({entry: 605, moduleCount: 1764,
+    bgs: 1108, emptyCache: true});
+  const continueEntry = stageCapturedEntry(h, 605);
+  assert.equal(h.api.armCaptured(h.context.fixture.req,
+    {activeBundle: true, bgsCandidates: [1108]}), true);
+  continueEntry();
+  h.context.KfcStoreRuntimeFamilySelector = {inspect: () => ({state: 3})};
+  vm.runInContext(`KfcColdBgsSeed = {
+    status() { return {deferred: true, stage: 6,
+      pendingFirstView: false}; },
+    tryLoad(source) { source._cache = overlay;
+      return Promise.resolve(undefined); }
+  };`, h.context);
+  const second = vm.runInContext('new (fixture.req(1108).default)()', h.context);
+  assert.equal(await second.loadBgsExperience('storeExperience'), undefined);
+  assert.equal(second.calls, 0, 'no native reload after a committed handoff');
+  assert.strictEqual(second._cache, h.context.overlay);
+  assert.equal(h.api.status().coldSeeds, 1);
+  assert.equal(h.context.mock.uninstallCalls, 0);
+});
+
 test('captures arbitrary active loader IDs and overlays only after natural BGS completion', async () => {
   for (const [entry, bgs] of [[7, 53], [11, 62]]) {
     const h = harness({entry, bgs});

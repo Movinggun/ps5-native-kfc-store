@@ -334,7 +334,12 @@
             try {
               var coldState = typeof cold.status === 'function' ?
                 cold.status() : null;
-              var wantsDeferred = !!(coldState && coldState.deferred);
+              // The first source needs a first-view observer. Once it has
+              // committed, another validated source receives that finished
+              // cache directly and must not rearm the startup observer.
+              var wantsDeferred = !!(coldState && coldState.deferred &&
+                (coldState.stage === 1 ||
+                  coldState.pendingFirstView === true));
               var descriptors = wantsDeferred ?
                 deferredDescriptors(candidate) : null;
               if (wantsDeferred && !descriptors) seedGateReason = 5;

@@ -17,10 +17,10 @@ These are console tests across development builds, with one console per firmware
 | 10.20 | Tested | Layout, Search, Cart and game details; installs and queue on earlier builds. |
 | 13.20 | Tested | Layout, Search, Cart, game details, installs and queue. |
 | 14.42 | Tested | First-run server setup, layout, Search, Cart and game details. |
-| 14.23 | Tester confirmed | The shop opened and a game installed with the newer development ELF. Search, Cart and queue were not checked. |
+| 14.23 | Partial tester check | The shop opened and a game installed. Search can show CE-118307-0 and leave the Store unusable until reboot; Cart and queue were not checked. |
 | 13.60 and others | Untested | Compatibility has not been confirmed. |
 
-The published v0.2.0 download is an older 13.20 preview and does not include the newest first-run change. See the [firmware notes](client/FIRMWARE_COMPATIBILITY.md) for exact build results.
+The v0.3.0 preview includes the newer first-run address setup. The 14.23 Search issue is still open. See the [firmware notes](client/FIRMWARE_COMPATIBILITY.md) for exact build results.
 
 ## Features
 

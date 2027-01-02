@@ -53,8 +53,9 @@ Install press was made in that run.
 The same candidate has not been tested on 10.20, 13.20 or 13.60. A 14.23
 tester reported that the shop opened and a game installed with it. That
 tester had reached the keyboard with an older ELF but hit
-`store_origin_save_failed`. Search, Cart and queue have not yet been
-confirmed on 14.23. The candidate is not part of the published v0.2.0 release.
+`store_origin_save_failed`. Search later showed CE-118307-0 and left the
+Store unusable until reboot; Cart and queue have not been confirmed on
+14.23. This candidate is the v0.3.0 preview ELF.
 
 ### KFCHen navigation candidate
 

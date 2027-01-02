@@ -50,9 +50,10 @@ the bounded target report before changing either payload's configuration.
 See [nexHEN compatibility](NEXHEN_COMPATIBILITY.md) for the confirmed
 RunScript conflict and the available ShellUI configuration workaround.
 These notices are optional and cannot block payload startup if the notification
-service is unavailable. The newest development ELF was checked on 14.42. A
-14.23 tester also reported that the shop opened and a game installed; other
-paths on that firmware still need testing.
+service is unavailable. The v0.3.0 ELF was checked on 14.42. A 14.23 tester
+also reported that the shop opened and a game installed, but Search later
+showed CE-118307-0 and left the Store unusable until reboot. Cart and queue
+have not been checked on 14.23.
 
 If **Store script received catalog** appears but the original Store still has
 stock tabs and empty placeholder shelves, the script ran without a visible
@@ -93,7 +94,9 @@ The same shared runtime family development ELF was subsequently checked on
 **10.20, 13.20, and 14.42**. On one console running each firmware, the
 configured layout, Search, Cart/Back, and game details worked. See the
 [validation matrix](FIRMWARE_COMPATIBILITY.md) for the exact Install and queue
-evidence. This source update does not itself replace the v0.2.0 release ELF.
+evidence. The v0.3.0 release ELF is a later first-run candidate; the earlier
+shared runtime-family test results do not establish every v0.3.0 path on
+10.20 or 13.20.
 For this development build, use
 `/user/data/KfcStoreProbe/runtime-family-visual.txt` and the matching
 `/data/HomebrewTabRuntime/loaded.pid` to inspect the current run. The older

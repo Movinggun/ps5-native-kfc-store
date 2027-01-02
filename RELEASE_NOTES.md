@@ -1,53 +1,31 @@
-# v0.2.0 preview
+# v0.3.0 preview
 
-## Development status after v0.2.0
+This preview pairs the updated self-hosted backend with a newer `NativeStore.elf`. Download both from this release. The backend scans folders for package metadata and artwork, serves the catalog and download queue, and provides an admin page for console access and Store layout editing. No games, PKGs, or console firmware are included.
 
-One shared runtime family ELF has now been checked on **10.20, 13.20, and
-14.42**. On one console per firmware, the configured Store layout, Search,
-Cart/Back, and game details worked with the same binary. An active download
-was observed on 14.42. Install and queue were not retested end to end with
-that exact ELF on all three firmwares. The older 13.60 test did not render the
-KFC layout, and 12.70 remains unverified. See
-[firmware compatibility](client/FIRMWARE_COMPATIBILITY.md) for the validation
-matrix. These development results do not change the v0.2.0 release assets.
+## Changes since v0.2.0
 
-This release adds first-time setup for the self-hosted backend and a PS5
-keyboard prompt for the backend address. The release includes a Windows ZIP,
-a Linux-friendly tar.gz archive, the separate `NativeStore.elf`, and matching
-SHA-256 files. The repository contains the backend and ELF source.
+- Updated admin pages for source folders, catalog editing, Store layout previews, consoles, and downloads.
+- Faster Store navigation and install feedback, plus download speed on the PS5 progress page and admin queue.
+- Automatic discovery of new package folders, artwork recovery, and catalog updates while unrelated downloads run.
+- First-run server address entry and save fixes for newer firmware.
 
-**No games, PKGs, game media for hosting, or console firmware are included or
-distributed.** Supply only content you are authorized to use.
+## Firmware checks and known issue
 
-## Start in a few steps
+| PS5 firmware | What has been checked |
+| --- | --- |
+| 14.42 | This ELF opened the first-run server address keyboard, saved the address, and displayed the Store. Latest, Browse, Search, Cart/Back, and a game detail worked on one console. Install was not pressed in that run. |
+| 14.23 | A tester reported that this ELF opened the Store and installed a game. **Search can return CE-118307-0, “Content unavailable,” and leave the Store unusable until a console restart.** Search, Cart, and queue are not validated on this firmware. |
+| 10.20 and 13.20 | Layout, Search, Cart, and game details worked with earlier development ELFs. This exact release ELF has not been checked on those firmwares. |
+| 13.60 and others | Not validated with this release ELF. |
 
-1. Extract the backend ZIP on Windows and double-click `start-store.cmd`.
-   The launcher downloads a verified portable Node.js runtime if needed and
-   installs missing server packages. On Linux, install Node.js 22.13 or newer,
-   extract the tar.gz archive, and run `node start.js` in its folder.
-2. Open the setup page that Windows launches, or the one-time link shown in
-   the Linux terminal. Choose an admin password, package folders, and the LAN
-   address for your PS5. Package metadata and artwork are scanned
-   automatically; there is no need to enter every game by hand.
-3. On a fresh PS5 boot, start your jailbreak and ELF loader, keep the original
-   Store closed, and load the matching `NativeStore.elf`. Enter the server IP
-   and port in the PS5 keyboard. Wait for **Catalog ready**, then open Store.
+These are reports from individual consoles, not a guarantee for every Store bundle or jailbreak. See the [firmware notes](client/FIRMWARE_COMPATIBILITY.md) for the build-specific results. If you are on 14.23, avoid Search in this preview until its route failure is fixed.
 
-The browser admin page shows the server address, folder access, and scan
-status. Its Store layout editor lets you preview, arrange, and publish tabs,
-shelves, banners, and game selections. The native Store draws the final scene;
-the editor preview is an approximation of its spacing and animation.
+## Setup
 
-To point the PS5 at another server, close Store and send the ELF a second time
-on the same boot. The keyboard stages the new address; reboot, load the ELF
-again, and open Store after **Catalog ready**. Existing manual origin files and
-legacy administrator tokens still work.
+1. Extract `native-store-public-v0.3.0.zip` on Windows or `native-store-public-v0.3.0.tar.gz` on Linux or macOS. Run `start-store.cmd` on Windows, or install Node.js 22.13 or newer and run `node start.js` in the extracted backend folder.
+2. Open the setup page shown by the backend, choose an admin password, select folders containing your authorized packages, and note the LAN server address.
+3. On a fresh PS5 boot, start your jailbreak and ELF loader, keep the original Store closed, and load this release's `NativeStore.elf`. On first use, enter the server address, including its port, in the PS5 keyboard. Approve the console in the admin page if needed. Open the original Store after **Catalog ready** appears.
 
-The v0.2.0 backend setup and matching ELF were tested on one PS5 running
-firmware 13.20. A fresh setup scanned 46 packages in 30 games; the PS5 saved
-the server address from its keyboard without a separate OnionHEN load. The
-Store, Search, artwork, and navigation worked, and a 1.03 GB PS5 base game
-reached Installed. An earlier public build completed a two-game queue test.
-The change-server flow and other firmware versions remain unverified. Read the [setup guide](https://github.com/Movinggun/ps5-native-kfc-store#get-started)
-and [client guide](https://github.com/Movinggun/ps5-native-kfc-store/blob/main/client/README.md#quick-start)
-for the current checks and troubleshooting.
+Use the matching backend and ELF assets from this release. The `.sha256` files let you verify the downloads. The [setup guide](README.md#get-started) and [client guide](client/README.md) cover configuration and diagnostics. If you change the saved server address, restart the PS5 before loading the ELF again.
+
+Source is available in this repository under [GPL-3.0](LICENSE); the release includes the client license and dependency notices. Supply only content you are authorized to host.

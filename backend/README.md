@@ -15,7 +15,8 @@ The server scans your configured folders for PKGs and reads their embedded
 metadata and artwork to build its catalog. You do not need to enter every game
 by hand. The v0.2.0 server and matching ELF completed a first-run setup and
 single-game install check on one PS5 running firmware 13.20; an earlier public
-build completed a two-game queued install check. The original Store overlay
+build completed a two-game queued install check. The v0.3.0 client has a
+first-run address fix confirmed on 14.42. The original Store overlay
 and its ELF are built from the [client source](../client/README.md), not
 shipped in this server directory.
 
@@ -245,11 +246,11 @@ ID: add that directory to `artworkDirectories` or remove its `cover` field.
 
 ### Switching servers
 
-Close the original Store, then send `NativeStore.elf` a second time on the same
-boot. Enter the new server IP and port in the PS5 keyboard. The client stages
-the change; reboot, start the jailbreak and ELF loader, load the ELF once, and
-open Store after **Catalog ready**. The previous server stays active until that
-reboot.
+Close the original Store and finish active installs before changing servers.
+The client does not switch servers or accept a second ELF load in the same
+ShellUI session. Back up the origin and runtime selection as described below,
+set the new address, then fully restart the PS5, start the jailbreak and ELF
+loader, and load the matching ELF once. Open Store after **Catalog ready**.
 
 For manual recovery or an older client without the keyboard, the console reads
 its origin from
@@ -437,7 +438,7 @@ working installation while scanning the source files. To inspect an exported
 release directory strictly, run
 `node scripts/check-release.js --release-dir /path/to/export`.
 Run `npm run release:source` to build a deterministic, source-only
-`native-store-public-v0.2.0.tar.gz` and adjacent SHA-256 file in the workspace
+`native-store-public-v0.3.0.tar.gz` and adjacent SHA-256 file in the workspace
 `releases/` directory. The archive is assembled from an explicit allowlist and
 is not uploaded to GitHub or npm by this command.
 Before any release, review the staged file list and search it for addresses,

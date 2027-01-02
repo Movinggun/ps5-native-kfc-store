@@ -15,6 +15,8 @@
   var uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   var armed = false, initialViewId = null, deferred = false;
   var seededSource = null, seededCache = null, seededPrior = null;
+  var secondarySources = [];
+  var MAX_SECONDARY_SOURCES = 64;
   var searchViewIds = [];
   var pendingFirstView = false;
   // 0 idle, 1 armed, 2 graph checked, 3 provisional cache, 4 full graph,
@@ -25,7 +27,10 @@
   // 4 competing source, 5 cache, 6 dependencies, 7 seed graph,
   // 8 promise, 9 cache assignment, 10 overlay graph/navigation,
   // 11 final view/detail checks, 12 exception, 13 nav before view,
-  // 14 first-view context/id, 15 first-view graph/overlay.
+  // 14 first-view context/id, 15 first-view graph/overlay,
+  // 16 secondary not committed, 17 secondary cache changed,
+  // 18 secondary limit, 19 secondary cache is foreign or read-only,
+  // 20 secondary assignment, 21 secondary promise.
   var reason = 0;
   function decline(code) {
     reason = code;
@@ -109,11 +114,81 @@
     } catch (_) { errors = bump(errors); }
   }
   function clearSeed() {
+    for (var i = 0; i < secondarySources.length; ++i) {
+      var secondary = secondarySources[i];
+      try {
+        if (secondary.source._cache === seededCache)
+          secondary.source._cache = secondary.prior;
+      } catch (_) { errors = bump(errors); }
+    }
+    secondarySources = [];
     seededSource = null;
     seededCache = null;
     seededPrior = null;
     searchViewIds = [];
     pendingFirstView = false;
+  }
+  function protectsSeedFrom(source) {
+    return !!(stage >= 3 && stage <= 6 && seededSource &&
+      seededCache &&
+      !(source === seededSource && source._cache === seededCache));
+  }
+  function committedOnAnotherSource(source) {
+    if ((stage !== 5 && stage !== 6) || source === seededSource ||
+        !protectsSeedFrom(source) ||
+        seededSource._cache !== seededCache)
+      return false;
+    var full = root.KfcFullOverlay;
+    try {
+      return !!(full && typeof full.status === 'function' &&
+        full.status().active === true);
+    } catch (_) { return false; }
+  }
+  function resolvedSecondary() {
+    try {
+      var promise = root.Promise.resolve(undefined);
+      return promise && typeof promise.then === 'function' ? promise : null;
+    } catch (_) { errors = bump(errors); return null; }
+  }
+  function commitCache(prior, next) {
+    if (!seededSource || seededSource._cache !== prior) return false;
+    var primary = Object.getOwnPropertyDescriptor(seededSource, '_cache');
+    if (!primary || !primary.writable || primary.value !== prior) return false;
+    // Retain only sources still holding this exact committed graph. A source
+    // changed by the Store no longer belongs to this transaction.
+    var live = [];
+    for (var i = 0; i < secondarySources.length; ++i) {
+      var item = secondarySources[i];
+      if (item.source._cache !== prior) continue;
+      var descriptor = Object.getOwnPropertyDescriptor(item.source, '_cache');
+      if (!descriptor || !descriptor.writable || descriptor.value !== prior)
+        return false;
+      live.push(item);
+    }
+    var changed = [];
+    try {
+      changed.push(seededSource);
+      seededSource._cache = next;
+      if (seededSource._cache !== next) {
+        try { if (seededSource._cache !== prior) seededSource._cache = prior; }
+        catch (_) { errors = bump(errors); }
+        return false;
+      }
+      for (i = 0; i < live.length; ++i) {
+        changed.push(live[i].source);
+        live[i].source._cache = next;
+        if (live[i].source._cache !== next) throw new Error('cache handoff');
+      }
+    } catch (_) {
+      errors = bump(errors);
+      for (i = 0; i < changed.length; ++i)
+        try { if (changed[i]._cache === next) changed[i]._cache = prior; }
+        catch (_) { errors = bump(errors); }
+      return false;
+    }
+    secondarySources = live;
+    seededCache = next;
+    return true;
   }
   function arm(options) {
     var defer = !!(options && options.deferInitialView === true &&
@@ -149,9 +224,34 @@
           'function') {
         return decline(3);
       }
-      if (seededSource && seededSource !== source &&
-          seededSource._cache === seededCache) {
-        return decline(4);
+      if (protectsSeedFrom(source)) {
+        if (!committedOnAnotherSource(source)) return decline(16);
+        for (var s = 0; s < secondarySources.length; ++s)
+          if (secondarySources[s].source === source) {
+            if (source._cache !== seededCache) return decline(17);
+            return resolvedSecondary() || decline(21);
+          }
+        if (secondarySources.length >= MAX_SECONDARY_SOURCES)
+          return decline(18);
+        var secondaryCache = Object.getOwnPropertyDescriptor(source, '_cache');
+        var secondaryPrior = secondaryCache && secondaryCache.value;
+        if (!secondaryCache || !secondaryCache.writable ||
+            !secondaryPrior || typeof secondaryPrior !== 'object' ||
+            own(secondaryPrior, 'id') !== '' ||
+            !Array.isArray(own(secondaryPrior, 'views')) ||
+            own(secondaryPrior, 'views').length !== 0)
+          return decline(19);
+        var secondaryPromise = resolvedSecondary();
+        if (!secondaryPromise) return decline(21);
+        source._cache = seededCache;
+        if (source._cache !== seededCache) {
+          try { source._cache = secondaryPrior; } catch (_) {}
+          return decline(20);
+        }
+        secondarySources.push({source: source, prior: secondaryPrior});
+        seeds = bump(seeds);
+        reason = 0;
+        return secondaryPromise;
       }
       if (seededSource === source && source._cache === seededCache)
         return root.Promise.resolve(undefined);
@@ -403,14 +503,7 @@
       for (var i = 0; i < prior.views.length; ++i)
         if (!prior.views[i] || !next.views[i] ||
             prior.views[i].id !== next.views[i].id) return false;
-      if (seededSource._cache !== prior) return false;
-      seededSource._cache = next;
-      if (seededSource._cache !== next) {
-        try { seededSource._cache = prior; } catch (_) {}
-        return false;
-      }
-      seededCache = next;
-      return true;
+      return commitCache(prior, next);
     } catch (_) { errors = bump(errors); return false; }
   }
   function refreshQueueViews() {
@@ -481,13 +574,7 @@
       for (i = 0; i < keys.length; ++i)
         next[keys[i]] = seededCache[keys[i]];
       next.views = views;
-      var prior = seededCache;
-      seededSource._cache = next;
-      if (seededSource._cache !== next) {
-        try { seededSource._cache = prior; } catch (_) {}
-        return false;
-      }
-      seededCache = next;
+      if (!commitCache(seededCache, next)) return false;
       if (found === -1) searchViewIds.push(viewId);
       return true;
     } catch (_) { errors = bump(errors); return false; }
@@ -499,11 +586,14 @@
     refreshQueueViews: refreshQueueViews,
     cartViewSignature: cartViewSignature,
     registerSearchResult: registerSearchResult,
+    protectsSeedFrom: protectsSeedFrom,
+    committedOnAnotherSource: committedOnAnotherSource,
     status: function () {
       return {armed: armed, deferred: deferred,
         pendingFirstView: pendingFirstView, stage: stage,
         attempts: attempts, seeds: seeds,
-        declines: declines, errors: errors, reason: reason};
+        declines: declines, errors: errors, reason: reason,
+        secondarySources: secondarySources.length};
     }
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

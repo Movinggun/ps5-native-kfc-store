@@ -199,6 +199,15 @@
   function overlay(source, value) {
     var cache, cacheKnown = false, full = null;
     var fullAttempted = false, fullCleaned = false;
+    // A second instance of the same Store BGS class can be created while a
+    // StandaloneView opens. If the cold provider already owns the first
+    // instance, a failed overlay of this one must not uninstall that live
+    // graph (or the first-view graph still being committed).
+    var coldOwner = root.KfcColdBgsSeed;
+    try {
+      if (coldOwner && typeof coldOwner.protectsSeedFrom === 'function' &&
+          coldOwner.protectsSeedFrom(source)) return value;
+    } catch (_) { errors = bump(errors); return value; }
     function cleanupFull() {
       if (!fullAttempted || fullCleaned) return;
       fullCleaned = true;

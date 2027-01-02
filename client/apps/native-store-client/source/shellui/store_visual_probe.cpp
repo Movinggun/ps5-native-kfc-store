@@ -15,7 +15,9 @@
 namespace homebrew_tab {
 namespace {
 
-constexpr std::size_t kMaxSnapshot = 128 * 1024;
+// The broker opts in to this capacity when it requests the backend projection.
+// Individual EvalScript appends stay at their existing 4 KiB/8 KiB bounds.
+constexpr std::size_t kMaxSnapshot = 256 * 1024;
 // Static Store modules already pass through the same EvalScript path at tens
 // of kilobytes. Keep each catalog append bounded, while avoiding hundreds of
 // synchronous calls on every Store route transition.

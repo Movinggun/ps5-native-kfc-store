@@ -689,7 +689,11 @@ bool guest_projection(std::string &safe) {
         return true;
     safe.clear();
 #endif
-    const HttpReply response = http.request("GET", url, {}, {}, max_projection);
+    // Use the same bounded visual-cap negotiation as the authenticated path.
+    // A raw preview request can exceed ShellUI's visual staging limit when a
+    // signed-out account opens a large catalog.
+    const HttpReply response = http.store_preview_request(url, 1,
+                                                          max_projection);
     if (!response.reached || response.status != 200 ||
         !resident::guest_preview_safe(response.body, safe)) return false;
     return true;

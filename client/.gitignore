@@ -21,6 +21,7 @@
 !/apps/native-store-client/tests/test_legacy_navigation_pin_fastpath.js
 !/apps/native-store-client/tests/test_kfchen_broker_client.cpp
 !/apps/native-store-client/tests/test_store_ui_update_probe.cpp
+!/apps/native-store-client/tests/test_store_visual_probe.cpp
 *.pyc
 /releases/
 /apps/native-store-public/config.json

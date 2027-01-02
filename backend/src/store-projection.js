@@ -5,22 +5,32 @@ const { projectCatalog } = require("./store-ems-projection");
 const PAGE_SIZE = 20;
 const MAX_PACKAGES = 1000;
 const MAX_NATIVE_BYTES = 128 * 1024;
+const MAX_NATIVE_EXTENDED_BYTES = 256 * 1024;
 const FALLBACK_COVER_PATH = "/api/art/store-cover-v1.png";
 
-// The v1 client serializes its visual snapshot as ASCII. Non-ASCII UTF-16
-// code units each take six bytes (including both halves of a surrogate pair).
-function fitsNativeV1(snapshot) {
+// The native visual loader reads the UTF-8 JSON, then embeds it in bounded
+// ASCII JavaScript string stages. Account for both sizes before publication.
+function fitsNativeV1(snapshot, maxBytes) {
   const json = JSON.stringify(snapshot);
-  return json.length <= MAX_NATIVE_BYTES &&
-    json.length + 5 * (json.match(/[^\x00-\x7f]/g) || []).length <= MAX_NATIVE_BYTES;
+  if (Buffer.byteLength(json, "utf8") > maxBytes) return false;
+  let encoded = 0;
+  for (let i = 0; i < json.length; ++i) {
+    const code = json.charCodeAt(i);
+    encoded += code === 34 || code === 92 ? 2 :
+      code < 32 || code === 127 || code >= 128 ? 6 : 1;
+    if (encoded > maxBytes) return false;
+  }
+  return true;
 }
 
 // Keep every product, its covers and the complete published layout when a
 // growing catalog crosses the visual snapshot limit. Shorten optional game
 // descriptions before falling back to ordinary art for campaign cards.
-function nativeV1Snapshot(storeSafe, layout) {
+function nativeV1Snapshot(storeSafe, layout, { maxBytes = MAX_NATIVE_BYTES } = {}) {
+  if (maxBytes !== MAX_NATIVE_BYTES && maxBytes !== MAX_NATIVE_EXTENDED_BYTES)
+    throw new RangeError("unsupported native Store visual size limit");
   const snapshot = { ...storeSafe, nativeStoreLayout: layout };
-  if (fitsNativeV1(snapshot)) return snapshot;
+  if (fitsNativeV1(snapshot, maxBytes)) return snapshot;
   for (const max of [240, 80, 0, -1]) {
     const pages = storeSafe.categoryPages.map(page => ({ ...page,
       products: page.products.map(product => {
@@ -43,7 +53,7 @@ function nativeV1Snapshot(storeSafe, layout) {
       })
     }));
     const compact = { ...snapshot, categoryPages: pages, categoryResponse: pages[0] };
-    if (fitsNativeV1(compact)) return compact;
+    if (fitsNativeV1(compact, maxBytes)) return compact;
   }
   return null;
 }
@@ -99,4 +109,5 @@ function guestStoreProjection(games, origin) {
 }
 
 module.exports = { storeProjection, guestStoreProjection, nativeV1Snapshot,
-  PAGE_SIZE, MAX_PACKAGES, FALLBACK_COVER_PATH };
+  PAGE_SIZE, MAX_PACKAGES, MAX_NATIVE_BYTES, MAX_NATIVE_EXTENDED_BYTES,
+  FALLBACK_COVER_PATH };

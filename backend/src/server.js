@@ -28,7 +28,7 @@ const { createInstalls } = require("./installs");
 const { createCompatibilityReport } = require("./compatibility-report");
 const { syntheticProductId } = require("./store-ems-projection");
 const { storeProjection, guestStoreProjection, nativeV1Snapshot,
-  FALLBACK_COVER_PATH } = require("./store-projection");
+  FALLBACK_COVER_PATH, MAX_NATIVE_EXTENDED_BYTES } = require("./store-projection");
 const { previewNativeLayout } = require("./native-store-preview");
 const { defaultLayout, validateLayout, reconcileV1LayoutToCatalog,
   productsForEditor, previewLayout } = require("./native-store-layout");
@@ -247,6 +247,11 @@ function createApp(config) {
   let sourceChange = null;
   let lastStockFallbackRevision;
   let catalogWatcher = null;
+  const extendedSnapshot = { maxBytes: MAX_NATIVE_EXTENDED_BYTES };
+  const internalProjectionHeaders = { "x-kfc-native-layout": "2",
+    "x-kfc-native-visual-cap": String(MAX_NATIVE_EXTENDED_BYTES) };
+  const nativeSnapshot = (storeSafe, layout) =>
+    nativeV1Snapshot(storeSafe, layout, extendedSnapshot);
 
   function requireConsole(req, permission = "catalog.read") {
     const user = auth.authenticate(bearer(req), permission);
@@ -262,12 +267,16 @@ function createApp(config) {
       guestStoreProjection(games, config.origin);
     if (campaign) envelope.storeSafe = campaign.apply(envelope.storeSafe);
     const version = req.headers["x-kfc-native-layout"];
+    // A new ELF opts in explicitly. Older clients still receive at most the
+    // original 128 KiB snapshot, even when this backend hosts a larger catalog.
+    const snapshotOptions = req.headers["x-kfc-native-visual-cap"] ===
+      String(MAX_NATIVE_EXTENDED_BYTES) ? extendedSnapshot : undefined;
     const ids = new Set(productsForEditor(envelope.storeSafe).map(product => product.id));
     let revision;
     let layoutSource;
     if (version === "1") {
       const layout = reconcileV1LayoutToCatalog(state.read().layoutV1 || defaultLayout(), ids).layout;
-      const safe = nativeV1Snapshot(envelope.storeSafe, layout);
+      const safe = nativeV1Snapshot(envelope.storeSafe, layout, snapshotOptions);
       if (!safe) error("Catalog and layout exceed the native Store limit", 413);
       envelope.storeSafe = safe;
       revision = state.read().layoutV1Revision;
@@ -290,10 +299,10 @@ function createApp(config) {
           }
         }
       }
-      let safe = nativeV1Snapshot(envelope.storeSafe, layout);
+      let safe = nativeV1Snapshot(envelope.storeSafe, layout, snapshotOptions);
       if (!safe && layoutSource === "v2-stock") {
         layoutSource = "v1-fallback";
-        safe = nativeV1Snapshot(envelope.storeSafe, baseline);
+        safe = nativeV1Snapshot(envelope.storeSafe, baseline, snapshotOptions);
         if (lastStockFallbackRevision !== saved.layoutV2Revision) {
           console.warn(`Native Store v2 revision ${saved.layoutV2Revision} exceeds stock visual transport`);
           lastStockFallbackRevision = saved.layoutV2Revision;
@@ -306,12 +315,17 @@ function createApp(config) {
     return { envelope, revision, layoutSource };
   }
   // A catalog that fits the manifest limit may still exceed the console's
-  // smaller visual transport. Refuse it at startup and before publication.
+  // smaller visual transport. Keep an already loaded inventory at startup;
+  // projection requests and new publications still enforce the transport cap.
   if (catalog.read().packages.size) {
-    try { projection({ headers: { "x-kfc-native-layout": "2" } }, true); }
+    try { projection({ headers: internalProjectionHeaders }, true); }
     catch (cause) {
       if (!scanEnabled) throw cause;
-      resetGeneratedCatalog(cause);
+      // The manifest has already passed catalog.load(). A visual transport or
+      // layout failure cannot make that saved inventory invalid. Keep it so a
+      // later scan or a client/projection fix can recover without losing the
+      // operator's previously indexed games.
+      console.warn(`Saved scan inventory cannot be projected; retaining it: ${cause.message}`);
     }
   }
 
@@ -429,7 +443,7 @@ function createApp(config) {
             revision: state.read().catalogRevision };
       }
       if (proposed.packages.size)
-        projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
+        projection({ headers: internalProjectionHeaders }, true, proposed);
       catalog.write(publishable);
       refreshArtwork();
       const revision = state.update(data => ++data.catalogRevision);
@@ -456,7 +470,7 @@ function createApp(config) {
       if (refreshInFlight) await refreshInFlight.catch(() => {});
       return changeSources({ config, state, catalog, scanner, sources,
         onChange: refreshFromWatcher,
-        validateProjection: next => projection({ headers: { "x-kfc-native-layout": "2" } }, true, next),
+        validateProjection: next => projection({ headers: internalProjectionHeaders }, true, next),
         publish(nextScanner, watcher, result) {
           catalogWatcher?.close();
           catalogWatcher = watcher;
@@ -524,7 +538,7 @@ function createApp(config) {
       return send(res, 200, envelope, revision === undefined ? {} :
         { "X-KFC-Layout-Revision": String(revision),
           ...(layoutSource ? { "X-KFC-Layout-Source": layoutSource } : {}),
-          Vary: "X-KFC-Native-Layout" });
+          Vary: "X-KFC-Native-Layout, X-KFC-Native-Visual-Cap" });
     }
     if (route === "/api/store/projection" && method === "GET") {
       requireConsole(req);
@@ -533,7 +547,7 @@ function createApp(config) {
       return send(res, 200, envelope, revision === undefined ? {} :
         { "X-KFC-Layout-Revision": String(revision),
           ...(layoutSource ? { "X-KFC-Layout-Source": layoutSource } : {}),
-          Vary: "X-KFC-Native-Layout" });
+          Vary: "X-KFC-Native-Layout, X-KFC-Native-Visual-Cap" });
     }
     if (route === "/api/auth/me" && method === "GET") {
       const user = requireConsole(req);
@@ -738,7 +752,7 @@ function createApp(config) {
         state.read().packageOverrides || {}) : input.catalog;
       const proposed = catalog.compile(next);
       if (proposed.packages.size)
-        projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
+        projection({ headers: internalProjectionHeaders }, true, proposed);
       catalog.write(next);
       refreshArtwork();
       const revision = state.update(data => {
@@ -777,7 +791,7 @@ function createApp(config) {
         state.read().catalogOverrides || {}, allOverrides);
       const proposed = catalog.compile(next);
       if (proposed.packages.size)
-        projection({ headers: { "x-kfc-native-layout": "2" } }, true, proposed);
+        projection({ headers: internalProjectionHeaders }, true, proposed);
       catalog.write(next);
       refreshArtwork();
       const revision = state.update(data => {
@@ -826,7 +840,7 @@ function createApp(config) {
       return send(res, 200, { console: result });
     }
     const storeSafe = catalog.read().packages.size ?
-      projection({ headers: {} }, true).envelope.storeSafe : null;
+      projection({ headers: internalProjectionHeaders }, true).envelope.storeSafe : null;
     const packageIds = new Map([...catalog.read().packages.keys()].map(id =>
       [syntheticProductId(id, "package-product"), id]));
     const localArt = url => typeof url === "string" &&
@@ -841,7 +855,7 @@ function createApp(config) {
     function compatibleDraft(layout) {
       try {
         const compiled = compileDraftToNativeV1(layout, baseline(), ids);
-        const snapshot = storeSafe ? nativeV1Snapshot(storeSafe, compiled) : null;
+        const snapshot = storeSafe ? nativeSnapshot(storeSafe, compiled) : null;
         const supported = !storeSafe || !!snapshot;
         return { nativeCompatibility: { supported,
           reason: !storeSafe || snapshot ? "Fits the current Store views." :
@@ -867,8 +881,7 @@ function createApp(config) {
       // a published flexible draft may currently own these stock Store slots.
       // Resolve the editor's live canvas through the same projection path as
       // the console, while keeping the V1 layout/revision fields unchanged.
-      const live = storeSafe ? projection({ headers:
-        { "x-kfc-native-layout": "2" } }, true) : null;
+      const live = storeSafe ? projection({ headers: internalProjectionHeaders }, true) : null;
       const activeLayout = live?.envelope.storeSafe.nativeStoreLayout || current.layout;
       return send(res, 200, { revision: state.read().layoutV1Revision,
         layout: current.layout, missingProductIds: current.missingProductIds,
@@ -885,7 +898,7 @@ function createApp(config) {
       return send(res, 200, layoutHistory("v1"));
     if (route === "/api/admin/native-store/layout/preview" && method === "POST") {
       const layout = validateLayout((await body(req)).layout, ids);
-      const snapshot = storeSafe ? nativeV1Snapshot(storeSafe, layout) : null;
+      const snapshot = storeSafe ? nativeSnapshot(storeSafe, layout) : null;
       if (storeSafe && !snapshot) error("Layout exceeds the native Store limit", 413);
       return send(res, 200, { tabs: storeSafe ? previewNativeLayout(layout, snapshot,
         products, config.origin) : previewLayout(layout, products) });
@@ -894,14 +907,14 @@ function createApp(config) {
       const input = await body(req);
       const layout = reconcileV1LayoutToCatalog(
         previousLayout("v1", input.sourceRevision), ids).layout;
-      if (storeSafe && !nativeV1Snapshot(storeSafe, layout))
+      if (storeSafe && !nativeSnapshot(storeSafe, layout))
         error("Previous layout exceeds the native Store limit", 413);
       return send(res, 200, publishLayout("v1", input.nativeRevision, layout));
     }
     if (route === "/api/admin/native-store/layout" && method === "PUT") {
       const input = await body(req);
       const layout = validateLayout(input.layout, ids);
-      if (storeSafe && !nativeV1Snapshot(storeSafe, layout))
+      if (storeSafe && !nativeSnapshot(storeSafe, layout))
         error("Layout exceeds the native Store limit", 413);
       return send(res, 200, publishLayout("v1", input.revision, layout));
     }
@@ -945,7 +958,7 @@ function createApp(config) {
         error("Draft changed; reload before publishing", 409);
       const layout = validateDraft(currentDraft(), ids);
       const compiled = compileDraftToNativeV1(layout, baseline(), ids);
-      if (storeSafe && !nativeV1Snapshot(storeSafe, compiled))
+      if (storeSafe && !nativeSnapshot(storeSafe, compiled))
         error("Layout exceeds the native Store limit", 413);
       return send(res, 200, { ...publishLayout("v1", input.nativeRevision, compiled),
         nativeSupported: true });

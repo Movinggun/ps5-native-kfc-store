@@ -10,7 +10,7 @@
   var noncePattern = /^[0-9a-f]{32}$/;
   var uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   var etagPattern = /^W\/"[1-9][0-9]{0,15}"$/;
-  var maxBody = 128 * 1024;
+  var maxBody = 256 * 1024;
   var interval = 3000;
   var timeout = 2000;
   var maxRetry = 15000;

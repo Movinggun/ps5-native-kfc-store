@@ -114,7 +114,7 @@ bool prepare_ten20_compact_visual(std::string_view validated_body,
                                   std::size_t &compact_bytes) {
   stage_scripts.clear();
   compact_bytes = 0;
-  if (validated_body.empty() || validated_body.size() > 128u * 1024u ||
+  if (validated_body.empty() || validated_body.size() > 256u * 1024u ||
       validated_body.find('\0') != std::string_view::npos) return false;
   const char *end = nullptr;
   Json root(cJSON_ParseWithLengthOpts(validated_body.data(),

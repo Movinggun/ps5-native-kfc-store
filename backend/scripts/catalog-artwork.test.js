@@ -6,7 +6,7 @@ const { defaultLayout } = require("../src/native-store-layout");
 const shape = require("../src/native-store-stock-shape.json");
 const planner = require("../src/native-store-overlay-planner");
 const { storeProjection, guestStoreProjection, nativeV1Snapshot,
-  FALLBACK_COVER_PATH } = require("../src/store-projection");
+  MAX_NATIVE_EXTENDED_BYTES, FALLBACK_COVER_PATH } = require("../src/store-projection");
 
 const origin = "http://example.test:4178";
 
@@ -61,6 +61,60 @@ test("compaction preserves the last real image even with no cover or description
   assert.equal(products[177].media.images.length, 1);
   assert.equal(products[177].media.images[0].url, origin + catalog[177].heroUrl);
   assert.equal(JSON.stringify(storeSafe), original);
+});
+
+test("extended visual limit keeps all products and pages in a rich 178-package catalog", () => {
+  const catalog = games(178).map((game, i) => ({ ...game,
+    title: `Catalog edition ${i}: ${"Extended game title ".repeat(4)}`,
+    genres: Array.from({ length: 6 }, (_, j) =>
+      `Genre ${j} for catalog edition ${i}`),
+    coverUrl: game.coverUrl.replace("-cover.png", `-${"cover-art-".repeat(6)}.png`),
+    heroUrl: game.heroUrl.replace("-hero.png", `-${"hero-art-".repeat(6)}.png`)
+  }));
+  const { storeSafe, packageSelections } = storeProjection(catalog, origin);
+  const layout = defaultLayout();
+  assert.equal(nativeV1Snapshot(storeSafe, layout), null);
+  const snapshot = nativeV1Snapshot(storeSafe, layout,
+    { maxBytes: MAX_NATIVE_EXTENDED_BYTES });
+  assert.ok(snapshot);
+  assert.ok(Buffer.byteLength(JSON.stringify(snapshot), "utf8") <=
+    MAX_NATIVE_EXTENDED_BYTES);
+  assert.equal(snapshot.categoryResponse, snapshot.categoryPages[0]);
+  assert.deepEqual(snapshot.categoryPages.map(page => page.offset),
+    Array.from({ length: 9 }, (_, i) => i * 20));
+  const products = planner.productsFromStoreSafe(snapshot);
+  assert.deepEqual(products.map(product => product.id),
+    packageSelections.map(selection => selection.storeProductId));
+  assert.equal(planner.buildDetailViews(snapshot).views.length, 178);
+  assert.ok(planner.buildDraftPlan(shape, snapshot).categoryResponses.length);
+});
+
+test("extended visual limit retains base, update and DLC entries from 47 games", () => {
+  let nextPackage = 47;
+  const catalog = games(47).map((game, i) => ({ ...game,
+    title: `Catalog edition ${i}: ${"Extended game title ".repeat(4)}`,
+    genres: Array.from({ length: 6 }, (_, j) => `Genre ${j} for edition ${i}`),
+    coverUrl: game.coverUrl.replace("-cover.png", `-${"cover-art-".repeat(6)}.png`),
+    heroUrl: game.heroUrl.replace("-hero.png", `-${"hero-art-".repeat(6)}.png`),
+    packages: [game.packages[0], ...Array.from({ length: i < 37 ? 3 : 2 }, (_, j) => ({
+      id: (nextPackage++).toString(16).padStart(24, "0"),
+      type: j % 2 ? "dlc" : "update", version: `01.000.${String(j).padStart(3, "0")}`,
+      title: `Additional content ${j} for edition ${i}`
+    }))]
+  }));
+  const { storeSafe, packageSelections } = storeProjection(catalog, origin);
+  assert.equal(packageSelections.length, 178);
+  assert.equal(nativeV1Snapshot(storeSafe, defaultLayout()), null);
+  const snapshot = nativeV1Snapshot(storeSafe, defaultLayout(),
+    { maxBytes: MAX_NATIVE_EXTENDED_BYTES });
+  assert.ok(snapshot);
+  const products = planner.productsFromStoreSafe(snapshot);
+  assert.deepEqual(products.map(product => product.id),
+    packageSelections.map(selection => selection.storeProductId));
+  assert.equal(products.filter(product => product.packageKind === "base").length, 47);
+  assert.equal(products.filter(product => product.packageKind === "update").length, 84);
+  assert.equal(products.filter(product => product.packageKind === "dlc").length, 47);
+  assert.equal(planner.buildDetailViews(snapshot).views.length, 178);
 });
 
 test("guest and signed-in displays share fallback art without disclosing selections", () => {

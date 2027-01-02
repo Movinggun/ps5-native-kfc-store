@@ -469,6 +469,12 @@ HttpReply Ps5HttpClient::request_with_native_layout(
          url.ends_with("/api/store/preview"))) rc = sceHttpAddRequestHeader(
         h.request, "X-KFC-Native-Layout",
         layout_version == 3 ? "3" : layout_version == 2 ? "2" : "1", 0);
+    // A matching ShellUI client accepts a larger staged visual snapshot.
+    // Old brokers omit this header and keep the backend's 128 KiB response.
+    if (rc >= 0 && method == "GET" &&
+        (url.ends_with("/api/store/projection") ||
+         url.ends_with("/api/store/preview"))) rc = sceHttpAddRequestHeader(
+        h.request, "X-KFC-Native-Visual-Cap", "262144", 0);
     if (rc >= 0 && method == "POST") rc = sceHttpAddRequestHeader(
         h.request, "Content-Type", "application/json", 0);
     if (rc >= 0) rc = sceHttpAddRequestHeader(

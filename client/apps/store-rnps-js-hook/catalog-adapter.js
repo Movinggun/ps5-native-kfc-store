@@ -37,6 +37,16 @@
     return typeof value === 'number' && isFinite(value) &&
       value === Math.floor(value) && value >= low && value <= high;
   }
+  function observePage(offset, limit, page, started, failed) {
+    try {
+      var reporter = root.__kfcStoreRuntimeFamilyStatusV1;
+      if (reporter && typeof reporter.categoryPage === 'function')
+        reporter.categoryPage(8, offset, limit,
+          page && Array.isArray(page.products) ? page.products.length : 0,
+          page && page.totalNumProducts || 0,
+          Math.max(0, Date.now() - started), failed);
+    } catch (_) {}
+  }
   function stopTimer() {
     if (timer !== null) {
       root.clearTimeout(timer);
@@ -112,14 +122,19 @@
         rejectedCalls = bump(rejectedCalls);
         return root.Promise.reject(new Error('Invalid KFC category request'));
       }
+      var started = Date.now(), page = null;
       try {
-        var page = fullCategory ?
+        page = fullCategory ?
           fullOverlay.categoryPage(categoryId, offset, limit) :
           adapter.syntheticCategoryPage(categoryId, offset, limit);
         if (page && page.categoryId === categoryId &&
             page.offset === offset && page.limit === limit &&
-            Array.isArray(page.products)) return root.Promise.resolve(page);
+            Array.isArray(page.products)) {
+          observePage(offset, limit, page, started, false);
+          return root.Promise.resolve(page);
+        }
       } catch (_) { errors = bump(errors); }
+      observePage(offset, limit, page, started, true);
       rejectedCalls = bump(rejectedCalls);
       return root.Promise.reject(new Error('KFC category page unavailable'));
     };

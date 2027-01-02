@@ -10,6 +10,7 @@
 #include "store_authenticated_projection.hpp"
 #include "store_account_reply_policy.hpp"
 #include "store_auth_policy.hpp"
+#include "store_origin_identity_archive.hpp"
 #include "../../kfc-shop/native/src/server_origin.hpp"
 
 #include <jansson.h>
@@ -308,9 +309,11 @@ bool selected_origin(std::string &out) {
     return !out.empty() && kfc::normalize_store_origin(out) == out;
 }
 
-enum class ConsoleIdentityLoad { missing, ready, invalid };
+enum class ConsoleIdentityLoad { missing, ready, other_origin, invalid };
 
-ConsoleIdentityLoad load_console_identity(std::string_view selected) {
+ConsoleIdentityLoad load_console_identity(std::string_view selected,
+                                          std::string &saved_origin_out,
+                                          std::string &saved_id_out) {
     struct stat existing{};
     if (lstat(console_identity_file, &existing) != 0)
         return errno == ENOENT ? ConsoleIdentityLoad::missing :
@@ -326,16 +329,77 @@ ConsoleIdentityLoad load_console_identity(std::string_view selected) {
         json_text_field(record, "origin", 255, saved_origin) &&
         json_text_field(record, "consoleId", 36, id) && uuid(id) &&
         json_text_field(record, "consoleSecret", 48, secret) &&
-        restricted_token(secret, "kfcd_") && saved_origin == selected;
+        restricted_token(secret, "kfcd_") &&
+        kfc::normalize_store_origin(saved_origin) == saved_origin;
     if (record) json_decref(record);
     if (!valid) {
         if (!secret.empty()) kfc_handoff_scrub(secret.data(), secret.size());
         return ConsoleIdentityLoad::invalid;
     }
+    if (saved_origin != selected) {
+        saved_origin_out = std::move(saved_origin);
+        saved_id_out = std::move(id);
+        kfc_handoff_scrub(secret.data(), secret.size());
+        return ConsoleIdentityLoad::other_origin;
+    }
     console_id = std::move(id);
     console_secret = std::move(secret);
     console_identity_present = true;
     return ConsoleIdentityLoad::ready;
+}
+
+// Only a pairing bound to the archived identity may follow it into an archive.
+// Other malformed or unsafe private state must remain untouched for diagnosis.
+bool old_origin_pairing_valid(std::string_view old_origin,
+                              std::string_view old_id,
+                              bool &present) {
+    present = false;
+    struct stat existing{};
+    if (lstat(pairing_file, &existing) != 0) return errno == ENOENT;
+    present = true;
+    std::string body;
+    if (!read_bounded_file(pairing_file, 1024, body, true)) return false;
+    json_t *record = parse_json(body, 1024);
+    if (!body.empty()) kfc_handoff_scrub(body.data(), body.size());
+    std::string saved_origin, saved_id, token;
+    const bool valid = record && json_object_size(record) == 4 &&
+        json_integer_value(json_object_get(record, "version")) == 1 &&
+        json_text_field(record, "origin", 255, saved_origin) &&
+        saved_origin == old_origin &&
+        json_text_field(record, "consoleId", 36, saved_id) &&
+        saved_id == old_id &&
+        json_text_field(record, "token", 64, token) &&
+        restricted_token(token, "kfcs_");
+    if (record) json_decref(record);
+    if (!token.empty()) kfc_handoff_scrub(token.data(), token.size());
+    return valid;
+}
+
+enum class PairingWithoutIdentity { missing, same_origin, other_origin, invalid };
+
+PairingWithoutIdentity inspect_pairing_without_identity(
+    std::string_view selected) {
+    struct stat existing{};
+    if (lstat(pairing_file, &existing) != 0)
+        return errno == ENOENT ? PairingWithoutIdentity::missing :
+                                 PairingWithoutIdentity::invalid;
+    std::string body;
+    if (!read_bounded_file(pairing_file, 1024, body, true))
+        return PairingWithoutIdentity::invalid;
+    json_t *record = parse_json(body, 1024);
+    if (!body.empty()) kfc_handoff_scrub(body.data(), body.size());
+    std::string saved_origin, token;
+    const bool valid = record && json_object_size(record) == 3 &&
+        json_integer_value(json_object_get(record, "version")) == 1 &&
+        json_text_field(record, "origin", 255, saved_origin) &&
+        kfc::normalize_store_origin(saved_origin) == saved_origin &&
+        json_text_field(record, "token", 64, token) &&
+        restricted_token(token, "kfcs_");
+    if (record) json_decref(record);
+    if (!token.empty()) kfc_handoff_scrub(token.data(), token.size());
+    if (!valid) return PairingWithoutIdentity::invalid;
+    return saved_origin == selected ? PairingWithoutIdentity::same_origin :
+                                      PairingWithoutIdentity::other_origin;
 }
 
 bool save_console_identity(std::string_view selected,
@@ -1092,9 +1156,30 @@ int main() {
         device_error = resident::pairing_retry_reason(console_identity_present);
     };
     if (ensure_session_dir() && selected_origin(configured_origin)) {
-        const ConsoleIdentityLoad loaded =
-            load_console_identity(configured_origin);
-        if (loaded == ConsoleIdentityLoad::invalid) {
+        std::string previous_origin, previous_id;
+        const ConsoleIdentityLoad loaded = load_console_identity(
+            configured_origin, previous_origin, previous_id);
+        bool rotated_origin = false;
+        bool rotation_blocked = loaded == ConsoleIdentityLoad::invalid;
+        if (loaded == ConsoleIdentityLoad::other_origin) {
+            bool pairing_present = false;
+            rotated_origin = old_origin_pairing_valid(
+                previous_origin, previous_id, pairing_present) &&
+                kfc::resident::archive_origin_identity(session_dir,
+                                                      pairing_present);
+            rotation_blocked = !rotated_origin;
+        } else if (loaded == ConsoleIdentityLoad::missing) {
+            const auto pairing = inspect_pairing_without_identity(
+                configured_origin);
+            if (pairing == PairingWithoutIdentity::other_origin) {
+                rotated_origin = kfc::resident::archive_origin_pairing_only(
+                    session_dir);
+                rotation_blocked = !rotated_origin;
+            } else if (pairing == PairingWithoutIdentity::invalid) {
+                rotation_blocked = true;
+            }
+        }
+        if (rotation_blocked) {
             device_error = "console_invalid";
         } else if (loaded == ConsoleIdentityLoad::ready) {
             const auto restored = restore_pairing(configured_origin);
@@ -1109,13 +1194,17 @@ int main() {
             const ConsoleStart started =
                 start_console_identity(configured_origin);
             if (started == ConsoleStart::started) {
-                (void)unlink(pairing_file);
+                if (!rotated_origin) (void)unlink(pairing_file);
             } else if (started == ConsoleStart::unsupported) {
-                const auto restored = restore_pairing(configured_origin);
-                if (restored == resident::PairingRestore::retry)
-                    schedule_saved_pairing_retry();
-                else if (restored != resident::PairingRestore::restored)
+                if (rotated_origin) {
                     start_device_pairing(configured_origin);
+                } else {
+                    const auto restored = restore_pairing(configured_origin);
+                    if (restored == resident::PairingRestore::retry)
+                        schedule_saved_pairing_retry();
+                    else if (restored != resident::PairingRestore::restored)
+                        start_device_pairing(configured_origin);
+                }
             } else {
                 device_error = "console_unavailable";
             }

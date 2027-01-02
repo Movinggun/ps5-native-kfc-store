@@ -205,6 +205,14 @@ StoreInstallOutcome request_store_install_from_verified_action(
     kfc_handoff_scrub(proof, sizeof(proof));
     return StoreInstallOutcome::invalid_frame;
   }
+  // AppInstUtil submits synchronously. Extend only this KFCQI socket's reply
+  // deadline, leaving periodic status reads and other threads unchanged.
+  // An early timeout otherwise hides a definite native rejection and freezes
+  // the queue as an uncertain install.
+  if (!io.set_install_reply_timeout(fd, 40)) {
+    kfc_handoff_scrub(proof, sizeof(proof));
+    return StoreInstallOutcome::io_error;
+  }
   const bool sent = send_exact(io, fd, proof, sizeof(proof), started);
   kfc_handoff_scrub(proof, sizeof(proof));
   // Once any proof bytes may have reached the helper, a lost response cannot

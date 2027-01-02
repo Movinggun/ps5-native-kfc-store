@@ -1,4 +1,4 @@
-name: Publish v0.3.0 preview release
+name: Publish v0.3.1 preview release
 
 on:
   push:
@@ -14,10 +14,10 @@ jobs:
     if: github.repository == 'Movinggun/ps5-native-kfc-store'
     runs-on: ubuntu-latest
     env:
-      RELEASE_VERSION: v0.3.0
+      RELEASE_VERSION: v0.3.1
       # Git blob and SHA-256 of the console-tested Release ELF.
-      ELF_BLOB_SHA: df34b72fbf4d48eecbfa33fc8cceb84c4eb74cba
-      ELF_SHA256: 7006ea47b34f74aed8fa271323bbce6fb5b5021cf2e7a6e600f5213d0e5fc16c
+      ELF_BLOB_SHA: 151f7fe139c22438f9f3596e448bb04d10b20c7e
+      ELF_SHA256: 7c1a74ae567e87be6cdd2973fbd782385f5795dff8f1c92b7c822fbe2b55fc1d
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

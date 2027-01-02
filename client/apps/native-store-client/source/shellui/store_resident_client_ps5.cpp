@@ -63,4 +63,12 @@ void Ps5StoreResidentIo::close_socket(int fd) {
   (void)sceNetSocketClose(fd);
 }
 
+bool Ps5StoreResidentIo::set_install_reply_timeout(int fd,
+                                                    unsigned seconds) {
+  if (fd < 0 || seconds == 0 || seconds > 60) return false;
+  const timeval timeout{static_cast<time_t>(seconds), 0};
+  return sceNetSetsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
+                          &timeout, sizeof(timeout)) >= 0;
+}
+
 } // namespace homebrew_tab

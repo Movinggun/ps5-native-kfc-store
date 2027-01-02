@@ -58,6 +58,9 @@
       moduleCount: report ? report.moduleCount : UNKNOWN,
       cacheCount: report ? report.cacheCount : UNKNOWN,
       sourceState: report ? report.sourceState : 0,
+      imageCachedBoth: report ? report.imageCount : 0,
+      imageNetworkOnly: report ? report.imageNetworkOnlyCount : 0,
+      imageBoxOnly: report ? report.imageBoxOnlyCount : 0,
       roles: null});
   }
   function inspect(req, observed) {
@@ -103,6 +106,9 @@
       return Object.freeze({schema: 1, state: 2,
         entryId: report.entryId, moduleCount: report.moduleCount,
         cacheCount: report.cacheCount, sourceState: report.sourceState,
+        imageCachedBoth: report.imageCount,
+        imageNetworkOnly: report.imageNetworkOnlyCount,
+        imageBoxOnly: report.imageBoxOnlyCount,
         ambiguousMask: ambiguousMask,
         roles: Object.freeze(roles)});
     } catch (_) { return empty(4, report); }

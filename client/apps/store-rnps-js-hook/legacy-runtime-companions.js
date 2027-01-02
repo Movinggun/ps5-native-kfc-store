@@ -16,6 +16,7 @@
   var originalCall = null, callObserver = null, calls = 0, factories = 0;
   var lazyFactories = [], lazyFactoryCalls = 0;
   var scans = 0;
+  var refreshMaxMs = 0;
   var errors = 0, synthetic = 0, delegated = 0, rewritten = 0;
   var utilityTelemetry = {
     searchHandlerCalls: 0, searchBridgeCalls: 0,
@@ -34,6 +35,7 @@
   var installedRole = Object.create(null), lateAmbiguousMask = 0;
   var handlePins = Object.create(null);
   var artCount = 0, artProbed = false;
+  var imageCachedBoth = 0, imageNetworkOnly = 0, imageBoxOnly = 0;
   // Numeric-only, one-run diagnostics for a cold Store graph. These observe
   // naturally invoked methods and never fetch or evaluate a module.
   var graph = {bgsNavCalls: 0, bgsNavItems: 0, bgsNavErrors: 0,
@@ -135,6 +137,7 @@
     restoreMethods();
     installed = Object.create(null);
     installedRole = Object.create(null);
+    imageCachedBoth = 0; imageNetworkOnly = 0; imageBoxOnly = 0;
     handlePins = Object.create(null);
     routes = null; navigation = null;
     searchExitPin = null; searchBack = null;
@@ -176,6 +179,16 @@
   function integer(value, low, high) {
     return typeof value === 'number' && isFinite(value) &&
       value === Math.floor(value) && value >= low && value <= high;
+  }
+  function observeCategoryPage(offset, limit, page, started, failed) {
+    try {
+      var reporter = root.__kfcStoreRuntimeFamilyStatusV1;
+      if (reporter && typeof reporter.categoryPage === 'function')
+        reporter.categoryPage(4, offset, limit,
+          page && Array.isArray(page.products) ? page.products.length : 0,
+          page && page.totalNumProducts || 0,
+          Math.max(0, Date.now() - started), failed);
+    } catch (_) {}
   }
   function collectArt(tree) {
     if (!tree || typeof tree !== 'object') return;
@@ -263,15 +276,18 @@
           graph.categoryErrors = bump(graph.categoryErrors);
           return root.Promise.reject(new Error('Invalid KFC category request'));
         }
+        var started = Date.now(), page = null;
         try {
-          var page = fullCategory ? full.categoryPage(categoryId, offset, limit) :
+          page = fullCategory ? full.categoryPage(categoryId, offset, limit) :
             adapter.syntheticCategoryPage(categoryId, offset, limit);
           if (validPage(page, categoryId, offset, limit)) {
             collectArt(page); synthetic = bump(synthetic);
             graph.categoryProducts = count(page.products);
+            observeCategoryPage(offset, limit, page, started, false);
             return root.Promise.resolve(page);
           }
         } catch (_) { errors = bump(errors); }
+        observeCategoryPage(offset, limit, page, started, true);
         graph.categoryErrors = bump(graph.categoryErrors);
         return root.Promise.reject(new Error('KFC category page unavailable'));
       };
@@ -879,6 +895,11 @@
     var resolver = root.KfcLegacyBgsRoleResolver;
     if (!resolver || typeof resolver.inspect !== 'function') return null;
     var report = resolver.inspect(req);
+    if (report) {
+      imageCachedBoth = report.imageCachedBoth || 0;
+      imageNetworkOnly = report.imageNetworkOnly || 0;
+      imageBoxOnly = report.imageBoxOnly || 0;
+    }
     if (!report || report.state !== 2 || !report.roles ||
         !report.roles.bgs || report.entryId !== req.s ||
         report.moduleCount !== req.m.length) return null;
@@ -915,6 +936,8 @@
     // A later host report may rescan already cached exports after the short
     // factory observer expires. It still never invokes an unloaded module.
     if (state !== 1 && state !== 2 && state !== 3) return false;
+    var startedAt = Date.now();
+    try {
     var report = inspectRoles();
     if (!report) { fail(3); return false; }
     // A naturally loaded second export can make an optional role ambiguous
@@ -975,6 +998,15 @@
     }
     if (installed.image) refreshArt();
     return true;
+    } finally {
+      var duration = Date.now() - startedAt;
+      if (Number.isFinite(duration) && duration >= 0)
+        refreshMaxMs = Math.max(refreshMaxMs, Math.min(65535, duration));
+      try {
+        var reporter = root.__kfcStoreRuntimeFamilyStatusV1;
+        if (reporter && typeof reporter.scan === 'function') reporter.scan();
+      } catch (_) {}
+    }
   }
   function coreRolesReady() {
     // Product cards and their Store-owned navigation are enough to leave the
@@ -1183,7 +1215,11 @@
     for (var j = 0; j < keys.length; ++j)
       utility[keys[j]] = utilityTelemetry[keys[j]];
     return {state: state, reason: reason, calls: calls,
-      factories: factories, scans: scans, roles: roles, artCount: artCount,
+      factories: factories, scans: scans, refreshMaxMs: refreshMaxMs,
+      roles: roles, artCount: artCount,
+      imageCachedBoth: imageCachedBoth,
+      imageNetworkOnly: imageNetworkOnly,
+      imageBoxOnly: imageBoxOnly,
       lazyFactories: lazyFactories.length,
       lazyFactoryCalls: lazyFactoryCalls,
       synthetic: synthetic, delegated: delegated,

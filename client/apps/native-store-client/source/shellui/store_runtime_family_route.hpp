@@ -21,6 +21,9 @@ inline bool runtime_family_visual_preflight(bool store_prelude,
 constexpr std::size_t kRuntimeFamilyStatusFields = 50;
 constexpr std::size_t kRuntimeFamilyActionFields = 24;
 constexpr std::size_t kRuntimeFamilyRouteLatencyFields = 8;
+constexpr std::size_t kRuntimeFamilyPageFields = 11;
+constexpr std::size_t kRuntimeFamilyImageFields = 6;
+constexpr std::size_t kRuntimeFamilyScanFields = 3;
 constexpr std::size_t kRuntimeFamilyInstallFields = 15;
 constexpr std::size_t kRuntimeNativeHandoffFields = 9;
 
@@ -161,6 +164,114 @@ inline bool parse_runtime_family_route_latency_status(
   if (pos != length || parsed[1] > 2) return false;
   for (std::size_t i = 2; i <= 6; ++i)
     if (parsed[i] > 60000) return false;
+  out = parsed;
+  return true;
+}
+
+// Aggregated category-page geometry. It identifies which Store seam served a
+// grid without carrying category IDs, titles, product IDs, URLs or search text.
+inline bool parse_runtime_family_page_status(
+    const std::uint16_t *chars, int length,
+    std::array<std::uint32_t, kRuntimeFamilyPageFields> &out) {
+  constexpr char prefix[] = "kfcpg1|";
+  constexpr int prefix_length = static_cast<int>(sizeof(prefix) - 1);
+  if (!chars || length < prefix_length +
+          static_cast<int>(kRuntimeFamilyPageFields * 2 - 1) ||
+      length > 82) return false;
+  for (int i = 0; i < prefix_length; ++i)
+    if (chars[i] != static_cast<std::uint16_t>(prefix[i])) return false;
+  std::array<std::uint32_t, kRuntimeFamilyPageFields> parsed{};
+  int pos = prefix_length;
+  for (std::size_t slot = 0; slot < parsed.size(); ++slot) {
+    if (pos >= length || chars[pos] < '0' || chars[pos] > '9') return false;
+    std::uint32_t value = 0;
+    do {
+      const auto digit = static_cast<std::uint32_t>(chars[pos] - '0');
+      if (value > (65535u - digit) / 10u) return false;
+      value = value * 10u + digit;
+      ++pos;
+    } while (pos < length && chars[pos] >= '0' && chars[pos] <= '9');
+    parsed[slot] = value;
+    if (slot + 1 < parsed.size()) {
+      if (pos >= length || chars[pos] != '|') return false;
+      ++pos;
+    }
+  }
+  if (pos != length || parsed[0] > 31 || parsed[3] > parsed[1] ||
+      parsed[4] > 1000 || parsed[5] > 1000 || parsed[6] > 1000 ||
+      parsed[7] > 1000 || parsed[8] > 60000 || parsed[10] > 32)
+    return false;
+  out = parsed;
+  return true;
+}
+
+// Counts only cached image-export shapes and the already attached image role.
+// No module name, artwork URL, product ID, or other Store text crosses here.
+inline bool parse_runtime_family_image_status(
+    const std::uint16_t *chars, int length,
+    std::array<std::uint32_t, kRuntimeFamilyImageFields> &out) {
+  constexpr char prefix[] = "kfcimg1|";
+  constexpr int prefix_length = static_cast<int>(sizeof(prefix) - 1);
+  if (!chars || length < prefix_length +
+          static_cast<int>(kRuntimeFamilyImageFields * 2 - 1) ||
+      length > 49) return false;
+  for (int i = 0; i < prefix_length; ++i)
+    if (chars[i] != static_cast<std::uint16_t>(prefix[i])) return false;
+  std::array<std::uint32_t, kRuntimeFamilyImageFields> parsed{};
+  int pos = prefix_length;
+  for (std::size_t slot = 0; slot < parsed.size(); ++slot) {
+    if (pos >= length || chars[pos] < '0' || chars[pos] > '9') return false;
+    std::uint32_t value = 0;
+    do {
+      const auto digit = static_cast<std::uint32_t>(chars[pos] - '0');
+      if (value > (65535u - digit) / 10u) return false;
+      value = value * 10u + digit;
+      ++pos;
+    } while (pos < length && chars[pos] >= '0' && chars[pos] <= '9');
+    parsed[slot] = value;
+    if (slot + 1 < parsed.size()) {
+      if (pos >= length || chars[pos] != '|') return false;
+      ++pos;
+    }
+  }
+  if (pos != length || parsed[0] > 4096 || parsed[1] > 4096 ||
+      parsed[2] > 4096 || parsed[3] > 1 || parsed[4] > 4000 ||
+      parsed[5] > 8) return false;
+  out = parsed;
+  return true;
+}
+
+// Bounded counts for naturally triggered cached-module scans. No module IDs,
+// routes, account values, or Store text cross the diagnostic bridge.
+inline bool parse_runtime_family_scan_status(
+    const std::uint16_t *chars, int length,
+    std::array<std::uint32_t, kRuntimeFamilyScanFields> &out) {
+  constexpr char prefix[] = "kfcsn1|";
+  constexpr int prefix_length = static_cast<int>(sizeof(prefix) - 1);
+  if (!chars || length < prefix_length +
+          static_cast<int>(kRuntimeFamilyScanFields * 2 - 1) ||
+      length > 24) return false;
+  for (int i = 0; i < prefix_length; ++i)
+    if (chars[i] != static_cast<std::uint16_t>(prefix[i])) return false;
+  std::array<std::uint32_t, kRuntimeFamilyScanFields> parsed{};
+  int pos = prefix_length;
+  for (std::size_t slot = 0; slot < parsed.size(); ++slot) {
+    if (pos >= length || chars[pos] < '0' || chars[pos] > '9') return false;
+    std::uint32_t value = 0;
+    do {
+      const auto digit = static_cast<std::uint32_t>(chars[pos] - '0');
+      if (value > (65535u - digit) / 10u) return false;
+      value = value * 10u + digit;
+      ++pos;
+    } while (pos < length && chars[pos] >= '0' && chars[pos] <= '9');
+    parsed[slot] = value;
+    if (slot + 1 < parsed.size()) {
+      if (pos >= length || chars[pos] != '|') return false;
+      ++pos;
+    }
+  }
+  if (pos != length || parsed[1] > 60000 || parsed[2] > 32)
+    return false;
   out = parsed;
   return true;
 }

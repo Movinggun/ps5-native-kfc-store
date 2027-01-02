@@ -114,6 +114,7 @@ private:
     StoreInstallDiagnostic diagnostic{};
     std::array<char, 37> product_id{};
     std::uint64_t epoch = 0;
+    unsigned elapsed_ms = 0;
   };
 
   static void *thread_entry(void *self) noexcept;

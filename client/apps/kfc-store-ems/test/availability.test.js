@@ -39,7 +39,7 @@ function fixture({ script = source, timers = true, size = 1 } = {}) {
         description: progress("detail"), hint: progress("hint") };
     });
   }
-  return { ui, scheduled, render, advance(ms) {
+  return { ui, catalog, products, scheduled, render, advance(ms) {
     now += ms;
     for (const [fn, when] of scheduled) {
       if (when <= now) { scheduled.delete(fn); fn(); }
@@ -219,4 +219,79 @@ test("the offline ES5 display preserves the same deadline and recovers", async (
   assert.equal(page.heading.text, "No install status");
   inert(page);
   assert.equal(f.render(ready)[0].button.attributes.text, "Install");
+});
+
+test("committed Store cache stays fast while late catalog pages and details remain available", () => {
+  const { ui, catalog } = fixture({ size: 250 });
+  ui.__kfcStoreEnableV2VisualTrialV1 = true;
+  catalog.nativeStoreLayoutV2 = { version: 2, tabs: [{
+    id: "browse", label: "Browse", visible: true,
+    sections: [{ id: "all", type: "grid", title: "All packages",
+      headline: "", summary: "", visible: true,
+      layout: { width: "full", height: "standard", columns: 4 },
+      featuredProductId: "", artworkMode: "auto", pool: "all",
+      pinnedProductIds: [], excludedProductIds: [], includeNew: true,
+      limit: null }]
+  }] };
+  const overlay = ui.KfcFullOverlay;
+  const stock = { id: "cccccccc-cccc-cccc-cccc-cccccccccccc",
+    navTree: { id: "dddddddd-dddd-dddd-dddd-dddddddddddd",
+      name: "Store", slug: "store", type: "REGULAR", items: [] },
+    views: [] };
+  ui.__kfcStoreFetchAdapterV1 = {
+    syntheticCategoryPage: (id, offset, limit) =>
+      id === catalog.categoryResponse.categoryId && offset === 0 &&
+      limit === 1000 ? catalog.categoryResponse : null,
+    nativeStoreLayoutV2: () => catalog.nativeStoreLayoutV2
+  };
+  assert.equal(overlay.installDraftFromAdapter(
+    catalog.categoryResponse.categoryId), true);
+  assert.equal(overlay.status().detailViews, 0);
+  assert.equal(overlay.status().confirmationViews, 0);
+  assert.equal(overlay.status().active, false);
+  assert.equal(overlay.hasCommittedUtilityViews(), false);
+  const first = overlay.overlayExperience(stock);
+  assert.ok(first);
+  assert.equal(overlay.status().detailViews, 250);
+  assert.equal(overlay.status().confirmationViews, 250);
+  assert.equal(overlay.status().active, false);
+  assert.equal(overlay.hasCommittedUtilityViews(), false);
+  assert.equal(overlay.confirmNavigationInExperience(first), true);
+  assert.equal(overlay.confirmViewsInExperience(first), true);
+  assert.equal(overlay.hasCommittedUtilityViews(), true);
+
+  const allId = overlay.syntheticUuid("all", "v2-category");
+  assert.equal(overlay.categoryPage(allId, 0, 20).products.length, 20);
+  assert.equal(overlay.categoryPage(allId, 240, 20).products[9].id,
+    productId(249));
+  assert.equal(overlay.categoryPage(allId, 250, 20).products.length, 0);
+  assert.ok(overlay.categoryDefaultView(first.id, allId));
+  assert.equal(overlay.accountActionCategoryDetailView(allId), null);
+  const rowId = overlay.syntheticUuid("browse/all", "v2-row-view");
+  assert.strictEqual(overlay.syntheticView(first.id, rowId),
+    first.views.find(view => view.id === rowId));
+  const loginId = overlay.loginActionCategoryId(productId(0));
+  assert.equal(overlay.categoryPage(loginId, 0, 20).products.length, 0);
+  assert.ok(overlay.categoryDefaultView(first.id, loginId));
+
+  const copy = overlay.overlayExperience(first);
+  assert.notStrictEqual(copy, first);
+  assert.strictEqual(copy.views, first.views);
+  assert.strictEqual(copy.navTree, first.navTree);
+  assert.equal(overlay.confirmNavigationInExperience(copy), true);
+  assert.equal(overlay.confirmViewsInExperience(copy), true);
+  assert.equal(overlay.status().active, true);
+  assert.equal(overlay.submitSearchQuery("Example 249").total, 1);
+  const searchId = overlay.syntheticUuid("example 249", "search-category");
+  assert.equal(overlay.categoryPage(searchId, 0, 20).products[0].id,
+    productId(249));
+  assert.ok(overlay.syntheticView(first.id, overlay.detailViewId(productId(249))));
+  assert.ok(overlay.syntheticView(first.id,
+    overlay.confirmationViewId(productId(249))));
+  overlay.uninstall();
+  assert.equal(overlay.installDraft(catalog), true);
+  assert.equal(overlay.status().detailViews, 250);
+  assert.equal(overlay.status().confirmationViews, 250);
+  assert.equal(overlay.hasCommittedUtilityViews(), false);
+  overlay.uninstall();
 });

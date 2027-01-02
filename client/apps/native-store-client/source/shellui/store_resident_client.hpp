@@ -82,6 +82,9 @@ public:
   virtual int send_bytes(int fd, const void *data, std::size_t size) = 0;
   virtual int recv_bytes(int fd, void *data, std::size_t size) = 0;
   virtual void close_socket(int fd) = 0;
+  // The Install request may wait for a synchronous native AppInstUtil result.
+  // Extend only its connected socket after the challenge, before proof send.
+  virtual bool set_install_reply_timeout(int, unsigned) { return true; }
   // The launcher can shorten only its liveness probes; the prior timeout is
   // returned for restoration. Other I/O implementations may ignore this.
   virtual unsigned exchange_timeout_seconds(unsigned) { return 0; }
@@ -112,6 +115,7 @@ public:
   int send_bytes(int fd, const void *data, std::size_t size) override;
   int recv_bytes(int fd, void *data, std::size_t size) override;
   void close_socket(int fd) override;
+  bool set_install_reply_timeout(int fd, unsigned seconds) override;
   unsigned exchange_timeout_seconds(unsigned seconds) override {
     const unsigned previous = timeout_seconds_;
     timeout_seconds_ = seconds;

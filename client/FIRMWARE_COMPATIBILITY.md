@@ -19,6 +19,27 @@ empty shelves, or **Can't load**.
    receive a valid catalog. **Catalog ready** checks this stage, not visible
    artwork.
 
+## v0.3.1 preview ELF
+
+The v0.3.1 `NativeStore.elf` has SHA-256
+`7C1A74AE567E87BE6CDD2973FBD782385F5795DFF8F1C92B7C822FBE2B55FC1D`.
+Results for another ELF, including one with the same source fix, do not prove
+this exact binary on another console or firmware.
+
+| Firmware | Exact v0.3.1 ELF evidence | Remaining checks |
+| --- | --- | --- |
+| 14.42 | The Store and navigation worked on one console. A GT7 Install request was accepted and its download began. | Download completion, a second queued install, and other catalogs were not confirmed in that run. |
+| 13.20 | The user tested this exact ELF and reported that it worked. | The report does not break out Search, Cart, Install, or queue results for this ELF. |
+| 14.23 | Not tested with this exact ELF. | A tester confirmed Search worked with an earlier development ELF containing the Search fix. The v0.3.0 ELF had a Search route failure described below, so the current ELF still needs its own live check. |
+| 10.20 | Not retested with this exact ELF. | Earlier builds exercised the layout and controls, and still earlier builds exercised Install and queue. |
+| 13.60 and others | Not tested with this exact ELF. | Startup, Store data path, layout, and Install remain unverified. |
+
+The v0.3.1 client adds short landing shelves with full category pages, a
+fallback cover route, a longer native Install reply wait, and private archive
+of credentials when the selected backend origin changes. Offline and host
+tests cover those paths; a console result above applies only to the behaviors
+actually observed on that firmware.
+
 ## Shared runtime family validation
 
 The same runtime family ELF (SHA-256
@@ -55,7 +76,10 @@ tester reported that the shop opened and a game installed with it. That
 tester had reached the keyboard with an older ELF but hit
 `store_origin_save_failed`. Search later showed CE-118307-0 and left the
 Store unusable until reboot; Cart and queue have not been confirmed on
-14.23. This candidate is the v0.3.0 preview ELF.
+14.23. This candidate was the v0.3.0 preview ELF. A later development ELF
+containing the Search fix was tested on 14.23, and the tester confirmed Search
+worked. That test used an ELF sent before the v0.3.1 candidate, not the
+v0.3.1 ELF.
 
 ### KFCHen navigation candidate
 

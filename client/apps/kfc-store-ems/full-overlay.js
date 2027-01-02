@@ -2073,20 +2073,20 @@ const DRAFT_SECTION_NAMES = {
 
 const DRAFT_SHELVES = {
   "LATEST/LATESTTOP10": { pool: "base", title: "Featured games", limit: 12 },
-  "LATEST/LATESTBYP": { pool: "ps5", title: "PS5 games" },
+  "LATEST/LATESTBYP": { pool: "ps5", title: "PS5 games", limit: 12 },
   "LATEST/LATESTUPSELLRECS": { pool: "base", title: "More games to explore", offset: 7, limit: 12 },
-  "LATEST/LATESTNAVNEW": { pool: "base", title: "Game library" },
+  "LATEST/LATESTNAVNEW": { pool: "base", title: "Game library", limit: 12 },
   "LATEST/PRE-ORDERS": { pool: "ps5", title: "PS5 packages", offset: 11, limit: 12 },
-  "LATEST/LATESTNAVEXPAND": { pool: "dlc", title: "Game add-ons" },
-  "LATEST/LATESTNAVTRENDING": { pool: "ps4", title: "PS4 games" },
+  "LATEST/LATESTNAVEXPAND": { pool: "dlc", title: "Game add-ons", limit: 12 },
+  "LATEST/LATESTNAVTRENDING": { pool: "ps4", title: "PS4 games", limit: 12 },
   "CLLCTNS/CLLCTNSNAVSOON": { pool: "ps5", title: "More PS5 games", offset: 9, limit: 12 },
-  "CLLCTNS/GAME_DEMO": { pool: "extras", title: "Additional content" },
-  "DEALS/DEALSNAVPLUS": { pool: "update", title: "Game updates" },
-  "DEALS/ALL_DEALS": { pool: "all", title: "All KFC packages" },
+  "CLLCTNS/GAME_DEMO": { pool: "extras", title: "Additional content", limit: 12 },
+  "DEALS/DEALSNAVPLUS": { pool: "update", title: "Game updates", limit: 12 },
+  "DEALS/ALL_DEALS": { pool: "all", title: "All KFC packages", limit: 12 },
   "SUBSCRIPTIONS/UBISOFT+": { pool: "ps5", title: "PS5 packages", offset: 3, limit: 8 },
-  "SUBSCRIPTIONS/GTA+": { pool: "ps4", title: "PS4 games" },
-  "SUBSCRIPTIONS/SUBSGAMECAT": { pool: "ps5", title: "PS5 game library" },
-  "SUBSCRIPTIONS/SUBSMONTHLY": { pool: "dlc", title: "Game add-ons" },
+  "SUBSCRIPTIONS/GTA+": { pool: "ps4", title: "PS4 games", limit: 12 },
+  "SUBSCRIPTIONS/SUBSGAMECAT": { pool: "ps5", title: "PS5 game library", limit: 12 },
+  "SUBSCRIPTIONS/SUBSMONTHLY": { pool: "dlc", title: "Game add-ons", limit: 12 },
   "BROWSE/BROWSE": { pool: "all", title: "All KFC packages" }
 };
 
@@ -2809,17 +2809,26 @@ function buildDraftPlan(experience, storeSafe) {
         { ...section, title: browse.title, visible: true } : { ...section, visible: false }) };
   }
   const browsePools = browseId ? addBrowsePools(products, definitions, browseId) : null;
-  // These automatic PS5 rows are short rotating previews. Their View all
-  // action opens the entire library. Keep a curated row's own selection.
-  const ps5 = browsePools && find(browsePools, pool => pool.title === "PS5 packages");
-  if (ps5) {
+  // Landing strands are short previews. Their View all action opens the full
+  // matching library, which is already staged in 20-product category pages.
+  // Keep a curated row's own selection and navigation.
+  if (browsePools) {
+    const destinations = {
+      all: "All packages", base: "All packages", extras: "All packages",
+      ps5: "PS5 packages", ps4: "PS4 packages",
+      dlc: "Add-ons", update: "Updates"
+    };
     for (const key of Object.keys(sections)) {
       const recipe = DRAFT_SHELVES[key];
       const row = configuredSections.get(key);
-      if (recipe?.pool !== "ps5" || !recipe.limit || row &&
+      if (!recipe?.limit || key === "BROWSE/BROWSE" || row &&
           (row.pool !== "auto" || row.limit || !row.includeNew ||
            row.pinnedProductIds?.length || row.excludedProductIds?.length)) continue;
-      for (const category of sections[key].categories) category.viewAllCategoryId = ps5.categoryId;
+      const destination = find(browsePools, pool =>
+        pool.title === destinations[recipe.pool]);
+      if (!destination) continue;
+      for (const category of sections[key].categories)
+        category.viewAllCategoryId = destination.categoryId;
     }
   }
   return { sections, categoryResponses: buildCategoryResponses(storeSafe, definitions),
@@ -3292,9 +3301,14 @@ function install(storeSafe, plan, contentByProductId = {}) {
   return true;
 }
 
-function installDraft(storeSafe) {
+function installDraftState(storeSafe, deferDetails) {
   if (installed) throw new Error("full Store overlay is already installed");
-  const detailViews = buildDetailViews(storeSafe);
+  // The native prelude has no stock BGS experience yet. Its first natural
+  // load rebuilds the complete detail and confirmation set before committing
+  // any view. Avoid constructing the same set twice on every Store reopen.
+  const detailViews = deferDetails ?
+    { views: [], detailViewMap: [], confirmationViews: [] } :
+    buildDetailViews(storeSafe);
   installed = { storeSafe, plan: null, detailViews, detailContent: {},
     categoryViews: [], active: false,
     pending: null, mode: syntheticV2SceneEnabled() &&
@@ -3302,6 +3316,10 @@ function installDraft(storeSafe) {
       "draft_v2" : "draft" };
   lastError = "";
   return true;
+}
+
+function installDraft(storeSafe) {
+  return installDraftState(storeSafe, false);
 }
 
 function installDraftFromAdapter(categoryId) {
@@ -3314,9 +3332,9 @@ function installDraftFromAdapter(categoryId) {
     adapter.nativeStoreLayoutV2() : null;
   const v1 = typeof adapter.nativeStoreLayout === "function" ?
     adapter.nativeStoreLayout() : null;
-  return installDraft({ categoryResponse: page, categoryPages: [page],
+  return installDraftState({ categoryResponse: page, categoryPages: [page],
     ...(v1 ? { nativeStoreLayout: v1 } : {}),
-    ...(v2 ? { nativeStoreLayoutV2: v2 } : {}) });
+    ...(v2 ? { nativeStoreLayoutV2: v2 } : {}) }, true);
 }
 
 function buildDraftOverlay(experience, storeSafe, preferV2) {
@@ -3352,6 +3370,12 @@ function buildDraftOverlay(experience, storeSafe, preferV2) {
 function overlayInstalledExperience(experience) {
   if (!installed) return null;
   try {
+    // loadBgsExperience can revisit its already transformed cache during
+    // navigation. Give the caller a distinct cache object for its commit
+    // handshake, while retaining the verified graph and its live views.
+    if (installed.active && !installed.pending && !pendingLiveReplacement &&
+        experience === installed.committedCache)
+      return { ...experience };
     let updated;
     if ((installed.mode === "draft" || installed.mode === "draft_v2") &&
         !installed.plan) {
@@ -3531,6 +3555,7 @@ function navigationMatchesPlan(source, updated, plan) {
 }
 
 function confirmNavigationInExperience(updatedCache) {
+  if (isCommittedCacheCopy(updatedCache)) return true;
   if (pendingLiveReplacement &&
       pendingLiveReplacement.cache === updatedCache) {
     const candidate = pendingLiveReplacement.candidate;
@@ -3548,7 +3573,19 @@ function confirmNavigationInExperience(updatedCache) {
         installed.plan));
 }
 
+function isCommittedCacheCopy(cache) {
+  const committed = installed?.committedCache;
+  return !!(installed?.active && !installed.pending &&
+    !pendingLiveReplacement && committed && cache !== committed &&
+    cache?.id === committed.id && cache.navTree === committed.navTree &&
+    cache.views === committed.views);
+}
+
 function confirmViewsInExperience(updatedCache) {
+  if (isCommittedCacheCopy(updatedCache)) {
+    installed.committedCache = updatedCache;
+    return true;
+  }
   if (!installed || updatedCache !== installed.pending ||
       !Array.isArray(updatedCache?.views) ||
       !confirmNavigationInExperience(updatedCache)) return false;
@@ -3592,9 +3629,15 @@ function confirmViewsInExperience(updatedCache) {
     }));
   if (!detailReady || !confirmationReady || !detailBrowseReady ||
       !utilityReady || !sectionReady) return false;
+  const staticViews = new SimpleMap();
+  if (installed.mode === "draft_v2") for (const tab of installed.plan.tabs)
+    for (const row of tab.rows) staticViews.set(row.viewId, views.get(row.viewId));
   installed.active = true;
   installed.experienceId = updatedCache.id;
   installed.pending = null;
+  installed.committedCache = updatedCache;
+  installed.categoryProducts = new SimpleMap();
+  installed.staticViews = staticViews;
   return true;
 }
 
@@ -3664,7 +3707,7 @@ function submitSearchQuery(query) {
       searchResultViewId(normalized.needle),
       normalized.display, browseCategoryId);
   }
-  installed.search = { category, view };
+  installed.search = { category, view, products: matches };
   return { viewId: view.id, total: matches.length };
 }
 
@@ -3678,6 +3721,11 @@ function syntheticView(experienceId, viewId) {
   if (isSearchResultViewId(viewId))
     return expiredSearchResultsView(viewId,
       committedBrowseCategoryId(installed.plan));
+  const staticView = installed.staticViews?.get(viewId);
+  if (staticView) return staticView;
+  const category = find(installed.categoryViews || [],
+    pair => pair.view.id === viewId);
+  if (category) return category.view;
   // EMS can request a synthetic view again after its initial BGS cache was
   // composed. Rebuild that one view from the current sanitized native state;
   // otherwise a newly ready or completed install retains a stale CTA label.
@@ -3692,9 +3740,6 @@ function syntheticView(experienceId, viewId) {
         installed.detailContent[product.id] || {}) :
       confirmationView(product, committedBrowseCategoryId(installed.plan));
   }
-  const category = find(installed.categoryViews || [],
-    pair => pair.view.id === viewId);
-  if (category) return category.view;
   const signInPage = find(installed.detailViews.detailViewMap,
     pair => loginPageViewId(pair.productId) === viewId);
   if (signInPage) return nativeSignInFormView(signInPage.productId, false,
@@ -3813,6 +3858,11 @@ function refreshInstallViewsInExperience(experience, productId) {
 function categoryDefaultView(experienceId, categoryId) {
   if (!installed?.active || experienceId !== installed.experienceId ||
       !UUID.test(categoryId || "")) return null;
+  if (installed.search?.category?.categoryId === categoryId)
+    return installed.search.view;
+  const match = find(installed.categoryViews || [],
+    pair => pair.categoryId === categoryId);
+  if (match) return match.view;
   const signInPage = loginCategoryProduct(categoryId, false);
   const signInAction = loginCategoryProduct(categoryId, true);
   if (signInPage || signInAction)
@@ -3826,11 +3876,7 @@ function categoryDefaultView(experienceId, categoryId) {
       !!action, installed.plan.utilityCategoryId ||
         installed.plan.categoryResponses[0].categoryId);
   }
-  if (installed.search?.category?.categoryId === categoryId)
-    return installed.search.view;
-  const match = find(installed.categoryViews || [],
-    pair => pair.categoryId === categoryId);
-  return match?.view || null;
+  return null;
 }
 
 function loginCategoryProduct(categoryId, actionPage) {
@@ -3875,6 +3921,9 @@ function accountCategoryProduct(categoryId, kind, actionPage) {
 }
 
 function accountActionCategoryDetailView(categoryId) {
+  if (installed?.search?.category?.categoryId === categoryId ||
+      installed?.plan?.categoryResponses.some(item => item.categoryId === categoryId))
+    return null;
   for (const kind of ["register", "sign_out"]) {
     const productId = accountCategoryProduct(categoryId, kind, true);
     if (productId) return detailViewId(productId);
@@ -3917,26 +3966,33 @@ function categoryPage(categoryId, offset, limit) {
   if (!installed?.active || !UUID.test(categoryId || "") ||
       !integer(offset) || offset < 0 || !integer(limit) ||
       limit < 1 || limit > 1000) return null;
+  const search = installed.search?.category?.categoryId === categoryId ?
+    installed.search : null;
+  const category = search?.category ||
+    find(installed.plan.categoryResponses, item => item.categoryId === categoryId);
+  if (category) {
+    let products = search?.products || installed.categoryProducts?.get(categoryId);
+    if (!products) {
+      products = flatMap(category.pages, page => page.products);
+      if (!search) installed.categoryProducts?.set(categoryId, products);
+    }
+    return { ...category.pages[0], limit, offset,
+      numProducts: Math.max(0, Math.min(limit, products.length - offset)),
+      products: products.slice(offset, offset + limit) };
+  }
   if (isAccountCategory(categoryId)) {
     const template = installed.plan.categoryResponses[0].pages[0];
     return { ...template, categoryId, reportingName: "KFC sign in",
       localizedName: "Sign in to KFC Store", offset, limit,
       totalNumProducts: 0, numProducts: 0, products: [] };
   }
-  const category = installed.search?.category?.categoryId === categoryId ?
-    installed.search.category :
-    find(installed.plan.categoryResponses, item => item.categoryId === categoryId);
-  if (!category) return null;
-  const products = flatMap(category.pages, page => page.products);
-  return { ...category.pages[0], limit, offset,
-    numProducts: Math.max(0, Math.min(limit, products.length - offset)),
-    products: products.slice(offset, offset + limit) };
+  return null;
 }
 
 function isSyntheticCategory(categoryId) {
-  return !!(isAccountCategory(categoryId) ||
-    installed?.search?.category?.categoryId === categoryId ||
-    installed?.plan?.categoryResponses.some(item => item.categoryId === categoryId));
+  return !!(installed?.search?.category?.categoryId === categoryId ||
+    installed?.plan?.categoryResponses.some(item => item.categoryId === categoryId) ||
+    isAccountCategory(categoryId));
 }
 
 function status() {

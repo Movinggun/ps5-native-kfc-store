@@ -15,18 +15,27 @@ The server scans your configured folders for PKGs and reads their embedded
 metadata and artwork to build its catalog. You do not need to enter every game
 by hand. The v0.2.0 server and matching ELF completed a first-run setup and
 single-game install check on one PS5 running firmware 13.20; an earlier public
-build completed a two-game queued install check. The v0.3.0 client has a
+build completed a two-game queued install check. The v0.3.0 client had a
 first-run address fix confirmed on 14.42. The original Store overlay
 and its ELF are built from the [client source](../client/README.md), not
 shipped in this server directory.
 
-A single newer runtime-family ELF was checked on firmware 10.20, 13.20, and
+The v0.3.1 ELF (SHA-256
+`7C1A74AE567E87BE6CDD2973FBD782385F5795DFF8F1C92B7C822FBE2B55FC1D`)
+showed working Store navigation on 14.42; a GT7 Install request was accepted
+and its download began. The user reported that the exact ELF worked on 13.20.
+It has not been tested on 14.23 or retested on 10.20. A previous development
+ELF containing the Search fix worked on 14.23, but that result does not verify
+the v0.3.1 ELF there.
+
+An earlier shared runtime-family ELF was checked on firmware 10.20, 13.20, and
 14.42 with the development backend: the Store layout, Search, Cart and Back,
 and game details worked on each console. A download was observed on 14.42.
-Those checks did not retest installation on 10.20 or 13.20 with that ELF, or
-the newer ELF with this standalone backend. Use a matching client and backend
-release; see the [client compatibility notes](../client/FIRMWARE_COMPATIBILITY.md)
-for the current test scope.
+Those historical checks did not retest installation on 10.20 or 13.20 with
+that ELF. They do not establish a v0.3.1 Install or queue result with this
+standalone backend. Use a matching client and backend release; see the
+[client compatibility notes](../client/FIRMWARE_COMPATIBILITY.md) for the
+current test scope.
 
 ## Quick start
 
@@ -85,7 +94,9 @@ custom folders, and optional artwork.
   lets you change compatible tab and shelf names, order, visibility, featured
   games, pools, and pinned products. A separate draft editor supports more
   flexible designs and checks whether they fit the native Store before
-  publishing.
+  publishing. Landing shelves show a short selection; **View all** opens
+  paged results for the matching full category. A 250-product host test
+  checked the last page and game detail, not console rendering at that size.
 - Stable console IDs with optional automatic approval. New setups default to
   a **10,000 Mb/s** limit. Existing config values and registered consoles keep
   their own limits. A limit is a ceiling, and actual speeds depend on the
@@ -438,7 +449,7 @@ working installation while scanning the source files. To inspect an exported
 release directory strictly, run
 `node scripts/check-release.js --release-dir /path/to/export`.
 Run `npm run release:source` to build a deterministic, source-only
-`native-store-public-v0.3.0.tar.gz` and adjacent SHA-256 file in the workspace
+`native-store-public-v0.3.1.tar.gz` and adjacent SHA-256 file in the workspace
 `releases/` directory. The archive is assembled from an explicit allowlist and
 is not uploaded to GitHub or npm by this command.
 Before any release, review the staged file list and search it for addresses,

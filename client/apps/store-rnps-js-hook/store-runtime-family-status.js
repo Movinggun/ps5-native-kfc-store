@@ -5,6 +5,17 @@
   var timers = [];
   var actionTimer = null;
   var routeTimer = null;
+  var pageTimer = null;
+  var scanTimer = null;
+  var scanReports = 0, lastScanSnapshot = null;
+  var pageReports = 0;
+  var imageReports = 0, lastImageSnapshot = null;
+  var lastImageShapeSnapshot = null;
+  // Only numeric page geometry crosses the console bridge. In particular,
+  // category IDs, product IDs, search terms and artwork URLs stay in JS.
+  var page = {sourceMask: 0, requests: 0, landings: 0,
+    nonzeroOffsets: 0, offset: 0, limit: 0, products: 0,
+    total: 0, maxMs: 0, failures: 0};
   var samples = 0;
   // Numeric-only route timings. No route names, links, or absolute clock values
   // cross the console bridge. This observer never changes a navigation result.
@@ -54,6 +65,94 @@
         emitRoute();
       }, 200);
     } catch (_) { routeTimer = null; }
+  }
+  function emitPage() {
+    if (typeof originalLog !== 'function') return false;
+    var values = [page.sourceMask, page.requests, page.landings,
+      page.nonzeroOffsets, page.offset, page.limit, page.products,
+      page.total, page.maxMs, page.failures, pageReports];
+    try {
+      Reflect.apply(originalLog, logOwner, ['kfcpg1|' + values.join('|')]);
+      return true;
+    } catch (_) { return false; }
+  }
+  function emitImage(companion) {
+    if (typeof originalLog !== 'function' || imageReports >= 8) return false;
+    var roles = companion.roles || {};
+    var values = [companion.imageCachedBoth,
+      companion.imageNetworkOnly, companion.imageBoxOnly,
+      roles.image === true ? 1 : 0, companion.artCount];
+    for (var i = 0; i < values.length; ++i)
+      values[i] = nativeNumber(values[i]);
+    var snapshot = values.join('|');
+    if (snapshot === lastImageSnapshot) return false;
+    var shapeSnapshot = values.slice(0, 4).join('|');
+    // Artwork can arrive in several batches. Keep the final bounded report
+    // available for a late change to the cached image shape or attached role.
+    if (imageReports >= 7 && shapeSnapshot === lastImageShapeSnapshot)
+      return false;
+    values.push(imageReports + 1);
+    try {
+      Reflect.apply(originalLog, logOwner, ['kfcimg1|' + values.join('|')]);
+      lastImageSnapshot = snapshot;
+      lastImageShapeSnapshot = shapeSnapshot;
+      ++imageReports;
+      return true;
+    } catch (_) { return false; }
+  }
+  function emitScan(companion) {
+    if (typeof originalLog !== 'function' || scanReports >= 32) return false;
+    var values = [nativeNumber(companion.scans),
+      nativeNumber(companion.refreshMaxMs)];
+    var snapshot = values.join('|');
+    if (snapshot === lastScanSnapshot) return false;
+    values.push(scanReports + 1);
+    try {
+      Reflect.apply(originalLog, logOwner, ['kfcsn1|' + values.join('|')]);
+      lastScanSnapshot = snapshot;
+      ++scanReports;
+      return true;
+    } catch (_) { return false; }
+  }
+  function scan() {
+    if (scanTimer !== null || scanReports >= 32 ||
+        typeof root.setTimeout !== 'function') return;
+    try {
+      scanTimer = root.setTimeout(function () {
+        scanTimer = null;
+        emitScan(status(root.KfcLegacyCompanions) || {});
+      }, 500);
+    } catch (_) { scanTimer = null; }
+  }
+  function queuePage() {
+    if (pageTimer !== null || pageReports >= 32 ||
+        typeof root.setTimeout !== 'function') return;
+    try {
+      pageTimer = root.setTimeout(function () {
+        pageTimer = null;
+        pageReports++;
+        emitPage();
+      }, 500);
+    } catch (_) { pageTimer = null; }
+  }
+  function categoryPage(source, offset, limit, products, total, ms, failed) {
+    if (source !== 1 && source !== 2 && source !== 4 &&
+        source !== 8 && source !== 16)
+      return;
+    page.sourceMask |= source;
+    if (source === 16) page.landings = Math.min(65535, page.landings + 1);
+    else {
+      page.requests = Math.min(65535, page.requests + 1);
+      if (Number.isInteger(offset) && offset > 0)
+        page.nonzeroOffsets = Math.min(65535, page.nonzeroOffsets + 1);
+    }
+    page.offset = nativeNumber(offset);
+    page.limit = nativeNumber(limit);
+    page.products = nativeNumber(products);
+    page.total = nativeNumber(total);
+    page.maxMs = Math.max(page.maxMs, Math.min(60000, nativeNumber(ms)));
+    if (failed) page.failures = Math.min(65535, page.failures + 1);
+    queuePage();
   }
   function routeBackBegin() {
     backStartedAt = Date.now();
@@ -215,6 +314,8 @@
     for (var i = 0; i < values.length; ++i) values[i] = number(values[i]);
     try {
       Reflect.apply(originalLog, logOwner, ['kfcfam2|' + values.join('|')]);
+      emitImage(companion);
+      emitScan(companion);
       emitActions();
       emitInstall();
       emitNativeHandoff();
@@ -237,13 +338,21 @@
       try { root.clearTimeout(routeTimer); } catch (_) {}
       routeTimer = null;
     }
+    if (pageTimer !== null) {
+      try { root.clearTimeout(pageTimer); } catch (_) {}
+      pageTimer = null;
+    }
+    if (scanTimer !== null) {
+      try { root.clearTimeout(scanTimer); } catch (_) {}
+      scanTimer = null;
+    }
   }
   if (typeof root.setTimeout !== 'function') throw new Error('status-timer');
   Object.defineProperty(root, '__kfcStoreRuntimeFamilyStatusV1', {
-    value: Object.freeze({emit: emit, action: action, stop: stop,
+    value: Object.freeze({emit: emit, action: action, scan: scan, stop: stop,
       nativeHandoff: emitNativeHandoff, routeBackBegin: routeBackBegin,
       routeBackDone: routeBackDone, routeViewReady: routeViewReady,
-      routeSceneReady: routeSceneReady,
+      routeSceneReady: routeSceneReady, categoryPage: categoryPage,
       status: function () { return {samples: samples}; }}),
     configurable: true, writable: false
   });

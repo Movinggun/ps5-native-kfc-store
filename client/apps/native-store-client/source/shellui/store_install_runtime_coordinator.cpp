@@ -957,10 +957,13 @@ void StoreInstallRuntimeCoordinator::run_dispatch() noexcept {
     write_store_install_phase(6);
     StoreInstallDiagnostic diagnostic;
     bool retryable_preflight = false;
+    const auto dispatch_started = std::chrono::steady_clock::now();
     const auto outcome = bridge_.request_admitted_install(io_, next,
                                                            corroborator_,
                                                            &diagnostic,
                                                            &retryable_preflight);
+    const unsigned dispatch_ms = bounded_elapsed_ms(
+        dispatch_started, std::chrono::steady_clock::now());
     write_store_install_phase(7);
     if (!bridge_.epoch()) channel_.disarm();
     dispatch_gate.unlock();
@@ -991,6 +994,7 @@ void StoreInstallRuntimeCoordinator::run_dispatch() noexcept {
       event_.outcome = outcome;
       event_.diagnostic = diagnostic;
       event_.epoch = epoch;
+      event_.elapsed_ms = dispatch_ms;
       std::memcpy(event_.product_id.data(), next.product_id.data(), 36);
       // A changed title, lost scene, or vanished product can fail the final
       // authenticated preflight in the bridge before it sends KFCQI. Drop
@@ -1116,6 +1120,8 @@ std::string StoreInstallRuntimeCoordinator::numeric_report() const {
           std::to_string(manual_reconciliation_required_) +
       "\ncoordinator_dispatch_outcome=" +
           std::to_string(event_.valid ? outcome_code(event_.outcome) : 0) +
+      "\ncoordinator_dispatch_ms=" +
+          std::to_string(event_.valid ? event_.elapsed_ms : 0) +
       "\ncoordinator_rejection_reason=" +
           std::to_string(event_.valid ? static_cast<unsigned>(
               event_.diagnostic.rejection_reason) : 0) +

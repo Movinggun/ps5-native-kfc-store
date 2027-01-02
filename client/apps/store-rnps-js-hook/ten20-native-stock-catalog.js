@@ -35,6 +35,16 @@
   function bump(key) {
     if (counts[key] < 99) { counts[key]++; emit(); }
   }
+  function pageObserved(source, offset, limit, page, started, failed) {
+    try {
+      var reporter = root.__kfcStoreRuntimeFamilyStatusV1;
+      if (reporter && typeof reporter.categoryPage === 'function')
+        reporter.categoryPage(source, offset, limit,
+          page && Array.isArray(page.products) ? page.products.length : 0,
+          page && page.totalNumProducts || 0,
+          Math.max(0, Date.now() - started), failed);
+    } catch (_) {}
+  }
   function stop() {
     var held = active;
     if (!held) return;
@@ -234,8 +244,10 @@
           bump('rejected');
           return promiseCtor.reject(new TypeError('invalid KFC category range'));
         }
+        var started = Date.now();
+        var page = null;
         try {
-          var page = root.KfcTen20NativeStockExperience.page(
+          page = root.KfcTen20NativeStockExperience.page(
             built.categories, this.categoryId, offset, limit);
           if (!object(page) || page.categoryId !== this.categoryId ||
               page.offset !== offset || page.limit !== limit ||
@@ -249,9 +261,11 @@
               converted.data.length !== page.products.length ||
               converted.total !== page.totalNumProducts)
             throw new TypeError('native category response mismatch');
+          pageObserved(1, offset, limit, page, started, false);
           bump('hits');
           return promiseCtor.resolve(converted);
         } catch (_) {
+          pageObserved(1, offset, limit, page, started, true);
           bump('errors');
           return promiseCtor.reject(new TypeError('KFC category unavailable'));
         }
@@ -522,20 +536,24 @@
           bump('rejected');
           return promiseCtor.reject(new TypeError('invalid KFC category range'));
         }
-        var page;
+        var page = null;
+        var started = Date.now();
         try {
           page = root.KfcTen20NativeStockExperience.page(
             built.categories, categoryId, offset, limit);
         } catch (_) {
+          pageObserved(2, offset, limit, page, started, true);
           bump('errors');
           return promiseCtor.reject(new TypeError('KFC category unavailable'));
         }
         if (!object(page) || page.categoryId !== categoryId ||
             page.offset !== offset || page.limit !== limit ||
             !Array.isArray(page.products)) {
+          pageObserved(2, offset, limit, page, started, true);
           bump('rejected');
           return promiseCtor.reject(new TypeError('KFC category unavailable'));
         }
+        pageObserved(2, offset, limit, page, started, false);
         bump('hits');
         return promiseCtor.resolve(page);
       };

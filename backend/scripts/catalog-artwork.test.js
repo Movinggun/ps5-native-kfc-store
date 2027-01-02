@@ -2,7 +2,8 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { defaultLayout } = require("../src/native-store-layout");
+const { defaultLayout, productsForEditor, previewLayout } =
+  require("../src/native-store-layout");
 const shape = require("../src/native-store-stock-shape.json");
 const planner = require("../src/native-store-overlay-planner");
 const { storeProjection, guestStoreProjection, nativeV1Snapshot,
@@ -115,6 +116,48 @@ test("extended visual limit retains base, update and DLC entries from 47 games",
   assert.equal(products.filter(product => product.packageKind === "update").length, 84);
   assert.equal(products.filter(product => product.packageKind === "dlc").length, 47);
   assert.equal(planner.buildDetailViews(snapshot).views.length, 178);
+});
+
+test("large catalog keeps landing strands short and View all reaches the last game", () => {
+  const { storeSafe, packageSelections } = storeProjection(games(250), origin);
+  const snapshot = nativeV1Snapshot(storeSafe, defaultLayout(),
+    { maxBytes: MAX_NATIVE_EXTENDED_BYTES });
+  assert.ok(snapshot);
+  const plan = planner.buildDraftPlan(shape, snapshot);
+  const adminPreview = previewLayout(defaultLayout(), productsForEditor(snapshot));
+  const latestPreview = adminPreview.find(tab => tab.id === "LATEST");
+  assert.equal(latestPreview.sections.find(section =>
+    section.key === "LATEST/LATESTBYP").items.length, 12);
+  const stockViews = new Map(shape.views.map(view => [view.id, view]));
+  for (const tab of shape.navTree.items) {
+    for (const section of tab.items) {
+      const view = stockViews.get(section.links[0].link.slice("EMS_VIEW:".length));
+      const hasStrand = nodes => nodes.some(node => node.componentType === "STRAND" ||
+        hasStrand(node.children || []));
+      if (!hasStrand(view.children)) continue;
+      const key = `${tab.slug}/${section.slug}`;
+      for (const category of plan.sections[key].categories)
+        assert.ok(category.totalNumProducts <= 12, `${key} rendered too many shelf tiles`);
+    }
+  }
+  const row = plan.sections["LATEST/LATESTBYP"].categories[0];
+  const full = plan.categoryResponses.find(category =>
+    category.categoryId === row.viewAllCategoryId);
+  assert.equal(row.totalNumProducts, 12);
+  assert.equal(full?.pages.length, 13);
+  assert.deepEqual(full.pages.flatMap(page => page.products.map(product => product.id)),
+    packageSelections.map(selection => selection.storeProductId));
+  assert.equal(planner.matchProducts(snapshot, "249")[0].id,
+    packageSelections[249].storeProductId);
+  assert.equal(planner.buildDetailViews(snapshot).views.length, 250);
+  const overlaid = planner.overlayFullExperience(shape, plan,
+    planner.buildDetailViews(snapshot), snapshot);
+  const latest = overlaid.navTree.items.find(tab => tab.slug === "LATEST");
+  const shelf = latest.items.find(section => section.slug === "LATESTBYP");
+  const shelfView = overlaid.views.find(view =>
+    view.id === shelf.links[0].link.slice("EMS_VIEW:".length));
+  const strand = shelfView.children.find(node => node.componentType === "STRAND");
+  assert.equal(strand.attributes.viewAllLink, `EMS_CATEGORY:${full.categoryId}`);
 });
 
 test("guest and signed-in displays share fallback art without disclosing selections", () => {

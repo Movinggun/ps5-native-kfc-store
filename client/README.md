@@ -50,10 +50,15 @@ the bounded target report before changing either payload's configuration.
 See [nexHEN compatibility](NEXHEN_COMPATIBILITY.md) for the confirmed
 RunScript conflict and the available ShellUI configuration workaround.
 These notices are optional and cannot block payload startup if the notification
-service is unavailable. The v0.3.0 ELF was checked on 14.42. A 14.23 tester
-also reported that the shop opened and a game installed, but Search later
-showed CE-118307-0 and left the Store unusable until reboot. Cart and queue
-have not been checked on 14.23.
+service is unavailable. The v0.3.1 ELF (SHA-256
+`7C1A74AE567E87BE6CDD2973FBD782385F5795DFF8F1C92B7C822FBE2B55FC1D`)
+was checked on 14.42: Store navigation worked, and a GT7 Install request was
+accepted and began downloading. The user reported that this exact ELF worked
+on 13.20. It has not been tested on 14.23 or retested on 10.20. On 14.23, a
+tester confirmed Search worked with an earlier development ELF containing the
+Search fix. The older v0.3.0 ELF opened the shop and installed a game on that
+firmware, but Search later showed CE-118307-0 and left the Store unusable until
+reboot. See the [build-specific results](FIRMWARE_COMPATIBILITY.md).
 
 If **Store script received catalog** appears but the original Store still has
 stock tabs and empty placeholder shelves, the script ran without a visible
@@ -90,13 +95,11 @@ that artwork or shelves rendered.
 See [firmware compatibility and support reports](FIRMWARE_COMPATIBILITY.md)
 for the separate startup, ShellUI, Store bundle, data, and backend gates.
 
-The same shared runtime family development ELF was subsequently checked on
+An earlier shared runtime family development ELF was checked on
 **10.20, 13.20, and 14.42**. On one console running each firmware, the
 configured layout, Search, Cart/Back, and game details worked. See the
 [validation matrix](FIRMWARE_COMPATIBILITY.md) for the exact Install and queue
-evidence. The v0.3.0 release ELF is a later first-run candidate; the earlier
-shared runtime-family test results do not establish every v0.3.0 path on
-10.20 or 13.20.
+evidence. Those checks do not establish every v0.3.1 path on 10.20 or 13.20.
 For this development build, use
 `/user/data/KfcStoreProbe/runtime-family-visual.txt` and the matching
 `/data/HomebrewTabRuntime/loaded.pid` to inspect the current run. The older
@@ -133,9 +136,9 @@ The build produces `apps/native-store-client/build-store-public/NativeStore.elf`
 
 The server's `publicOrigin` must match the console-reachable origin saved in `/data/kfcstore/server-origin.txt`. The PS5 keyboard creates this file when it is missing. A private LAN IP can omit `http://`, but include the backend's port unless it uses standard HTTP port 80. A public host must use HTTPS. The address must be an origin without a path, credentials, or query parameters. The saved directory and file are private; the reader rejects symlinks, hard links, writable-by-others files, and invalid origins. An existing invalid file is not overwritten by the keyboard and must be repaired by the administrator.
 
-The helper keeps a private copy at `/user/data/KfcStoreRuntime/server-origin.txt` and will not overwrite a different value while running. The public ELF does not switch servers in an active session. An administrator changing servers must resolve the old private binding and pairing before the new origin can be used, then restart the PS5 and load the ELF again. If the public and private selections differ, startup fails closed.
+The helper keeps a private copy at `/user/data/KfcStoreRuntime/server-origin.txt` and will not overwrite a different value while running. The public ELF does not switch servers in an active session. An administrator changing servers must resolve the old private binding before the new origin can be used, then restart the PS5 and load the ELF again. If the public and private selections differ, startup fails closed. Once the new private origin is selected, the helper archives a valid identity and pairing for the old origin in a private `origin-archive.*` directory before enrolling with the new server. Unsafe or malformed private files block that rotation.
 
-If the public address file was changed manually and no longer matches the helper's private selection, startup reports a private binding failure. The client does not silently move an existing pairing to the new server.
+If the public address file was changed manually and no longer matches the helper's private selection, startup reports a private binding failure. The client does not reuse an existing pairing on the new server.
 
 This public build keeps the PS5 keyboard adapter for Store Search but does not send typed usernames or passwords. The self-hosted server manages console-ID authorization and package permissions. Review and test the ELF against the intended firmware before distributing it.
 

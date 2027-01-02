@@ -36,6 +36,7 @@
       searchCount: 0, searchModule: UNKNOWN,
       cartCount: 0, cartModule: UNKNOWN,
       imageCount: 0, imageModule: UNKNOWN,
+      imageNetworkOnlyCount: 0, imageBoxOnlyCount: 0,
       navigationCount: 0, navigationModule: UNKNOWN,
       routesCount: 0, routesModule: UNKNOWN,
       sourceState: 0, flags: 0, errors: 0
@@ -96,8 +97,11 @@
             own(types, 'WISHLIST') === 'WISHLIST')
           roles.search.push({id: id});
         if (method(klass, 'cart')) roles.cart.push({id: id});
-        if (method(exports, 'getNetworkImageURL') &&
-            method(exports, 'getBoxArtUrl')) roles.image.push({id: id});
+        var networkImage = method(exports, 'getNetworkImageURL');
+        var boxArt = method(exports, 'getBoxArtUrl');
+        if (networkImage && boxArt) roles.image.push({id: id});
+        else if (networkImage) ++report.imageNetworkOnlyCount;
+        else if (boxArt) ++report.imageBoxOnlyCount;
         // Some Store bundles expose the service through a barrel accessor.
         // The underlying cached module also has a data-valued default export;
         // use that shape without evaluating arbitrary export getters.

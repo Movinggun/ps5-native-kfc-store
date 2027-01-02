@@ -40,20 +40,20 @@ const PRODUCT_ID = /^KF0000-KFCB00000_00-[A-F0-9]{16}$/;
 // preview. The console still owns the exact section geometry and artwork slots.
 const PREVIEW_SHELVES = {
   "LATEST/LATESTTOP10": { pool: "base", limit: 12 },
-  "LATEST/LATESTBYP": { pool: "ps5" },
+  "LATEST/LATESTBYP": { pool: "ps5", limit: 12 },
   "LATEST/LATESTUPSELLRECS": { pool: "base", offset: 7, limit: 12 },
-  "LATEST/LATESTNAVNEW": { pool: "base" },
+  "LATEST/LATESTNAVNEW": { pool: "base", limit: 12 },
   "LATEST/PRE-ORDERS": { pool: "ps5", offset: 11, limit: 12 },
-  "LATEST/LATESTNAVEXPAND": { pool: "dlc" },
-  "LATEST/LATESTNAVTRENDING": { pool: "ps4" },
+  "LATEST/LATESTNAVEXPAND": { pool: "dlc", limit: 12 },
+  "LATEST/LATESTNAVTRENDING": { pool: "ps4", limit: 12 },
   "CLLCTNS/CLLCTNSNAVSOON": { pool: "ps5", offset: 9, limit: 12 },
-  "CLLCTNS/GAME_DEMO": { pool: "extras" },
-  "DEALS/DEALSNAVPLUS": { pool: "update" },
-  "DEALS/ALL_DEALS": { pool: "all" },
+  "CLLCTNS/GAME_DEMO": { pool: "extras", limit: 12 },
+  "DEALS/DEALSNAVPLUS": { pool: "update", limit: 12 },
+  "DEALS/ALL_DEALS": { pool: "all", limit: 12 },
   "SUBSCRIPTIONS/UBISOFT+": { pool: "ps5", offset: 3, limit: 8 },
-  "SUBSCRIPTIONS/GTA+": { pool: "ps4" },
-  "SUBSCRIPTIONS/SUBSGAMECAT": { pool: "ps5" },
-  "SUBSCRIPTIONS/SUBSMONTHLY": { pool: "dlc" },
+  "SUBSCRIPTIONS/GTA+": { pool: "ps4", limit: 12 },
+  "SUBSCRIPTIONS/SUBSGAMECAT": { pool: "ps5", limit: 12 },
+  "SUBSCRIPTIONS/SUBSMONTHLY": { pool: "dlc", limit: 12 },
   "BROWSE/BROWSE": { pool: "all" }
 };
 

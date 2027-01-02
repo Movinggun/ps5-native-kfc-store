@@ -701,6 +701,9 @@ std::atomic<unsigned> g_runtime_family_eval_code{0};
 std::atomic<unsigned> g_runtime_family_stages_expected{0};
 std::atomic<unsigned> g_runtime_family_stages_applied{0};
 std::atomic<unsigned> g_runtime_family_projection_eval_ms{0};
+std::atomic<unsigned> g_runtime_family_adapter_install_ms{0};
+std::atomic<unsigned> g_runtime_family_overlay_eval_ms{0};
+std::atomic<unsigned> g_runtime_family_draft_install_ms{0};
 std::atomic<unsigned> g_runtime_family_module_eval_ms{0};
 std::atomic<unsigned> g_runtime_family_pre_original_ms{0};
 std::atomic<unsigned> g_runtime_family_original_bundle_ms{0};
@@ -749,6 +752,18 @@ std::array<std::atomic<std::uint32_t>,
            homebrew_tab::kRuntimeFamilyRouteLatencyFields>
     g_runtime_family_route_latency_values{};
 std::atomic<unsigned> g_runtime_family_route_latency_revision{0};
+std::array<std::atomic<std::uint32_t>,
+           homebrew_tab::kRuntimeFamilyPageFields>
+    g_runtime_family_page_values{};
+std::atomic<unsigned> g_runtime_family_page_revision{0};
+std::array<std::atomic<std::uint32_t>,
+            homebrew_tab::kRuntimeFamilyImageFields>
+    g_runtime_family_image_values{};
+std::atomic<unsigned> g_runtime_family_image_revision{0};
+std::array<std::atomic<std::uint32_t>,
+           homebrew_tab::kRuntimeFamilyScanFields>
+    g_runtime_family_scan_values{};
+std::atomic<unsigned> g_runtime_family_scan_revision{0};
 std::array<std::atomic<std::uint32_t>,
            homebrew_tab::kRuntimeFamilyInstallFields>
     g_runtime_family_install_values{};
@@ -2073,6 +2088,45 @@ void console_log_hook(MonoString *message, int level, void *a, void *b) {
           g_runtime_family_route_latency_values[i].store(
               parsed[i], std::memory_order_relaxed);
         g_runtime_family_route_latency_revision.fetch_add(
+            1, std::memory_order_release);
+        return;
+      }
+    }
+    if (length >= 28 && length <= 82) {
+      std::array<std::uint32_t,
+          homebrew_tab::kRuntimeFamilyPageFields> parsed{};
+      if (homebrew_tab::parse_runtime_family_page_status(
+              g_mono.string_chars(message), length, parsed)) {
+        for (std::size_t i = 0; i < parsed.size(); ++i)
+          g_runtime_family_page_values[i].store(
+              parsed[i], std::memory_order_relaxed);
+        g_runtime_family_page_revision.fetch_add(
+            1, std::memory_order_release);
+        return;
+      }
+    }
+    if (length >= 19 && length <= 49) {
+      std::array<std::uint32_t,
+          homebrew_tab::kRuntimeFamilyImageFields> parsed{};
+      if (homebrew_tab::parse_runtime_family_image_status(
+              g_mono.string_chars(message), length, parsed)) {
+        for (std::size_t i = 0; i < parsed.size(); ++i)
+          g_runtime_family_image_values[i].store(
+              parsed[i], std::memory_order_relaxed);
+        g_runtime_family_image_revision.fetch_add(
+            1, std::memory_order_release);
+        return;
+      }
+    }
+    if (length >= 12 && length <= 24) {
+      std::array<std::uint32_t,
+          homebrew_tab::kRuntimeFamilyScanFields> parsed{};
+      if (homebrew_tab::parse_runtime_family_scan_status(
+              g_mono.string_chars(message), length, parsed)) {
+        for (std::size_t i = 0; i < parsed.size(); ++i)
+          g_runtime_family_scan_values[i].store(
+              parsed[i], std::memory_order_relaxed);
+        g_runtime_family_scan_revision.fetch_add(
             1, std::memory_order_release);
         return;
       }
@@ -4776,6 +4830,12 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
     g_runtime_family_stages_expected.store(0, std::memory_order_release);
     g_runtime_family_stages_applied.store(0, std::memory_order_release);
     g_runtime_family_projection_eval_ms.store(0, std::memory_order_release);
+    g_runtime_family_adapter_install_ms.store(0,
+                                              std::memory_order_release);
+    g_runtime_family_overlay_eval_ms.store(0,
+                                           std::memory_order_release);
+    g_runtime_family_draft_install_ms.store(0,
+                                            std::memory_order_release);
     g_runtime_family_module_eval_ms.store(0, std::memory_order_release);
     g_runtime_family_pre_original_ms.store(0, std::memory_order_release);
     g_runtime_family_original_bundle_ms.store(0,
@@ -4810,6 +4870,12 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
     for (auto &value : g_runtime_family_action_values)
       value.store(0, std::memory_order_relaxed);
     for (auto &value : g_runtime_family_route_latency_values)
+      value.store(0, std::memory_order_relaxed);
+    for (auto &value : g_runtime_family_page_values)
+      value.store(0, std::memory_order_relaxed);
+    for (auto &value : g_runtime_family_image_values)
+      value.store(0, std::memory_order_relaxed);
+    for (auto &value : g_runtime_family_scan_values)
       value.store(0, std::memory_order_relaxed);
     for (auto &value : g_runtime_family_install_values)
       value.store(0, std::memory_order_relaxed);
@@ -4911,6 +4977,7 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
       // Keep the validated JSON until the first naturally executed native
       // facade request. The existing visual install stage deletes it too
       // early for a runtime-family handoff.
+      const std::uint64_t adapter_install_started_ms = monotonic_ms();
       eval_runtime_stage(5,
           "(function(){var a=globalThis.__kfcStoreFetchAdapterV1;"
           "var p=JSON.parse(globalThis.__kfcStoreVisualJsonV1);"
@@ -4924,6 +4991,9 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
           "((v&&v.version===2)||(u&&u.version===1));"
           "})()",
           "kfc-runtime-family-visual-install.js");
+      g_runtime_family_adapter_install_ms.store(
+          elapsed_ms(adapter_install_started_ms, monotonic_ms()),
+          std::memory_order_release);
       // This verified Store executor receives only bounded, public helper
       // state. The worker tags each auxiliary projection with its account
       // epoch; a transition or an incomplete read leaves queue/saved empty.
@@ -4957,8 +5027,12 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
           homebrew_tab::runtime_family_public_state_script(public_state);
       eval_runtime_stage(5, public_state_script.c_str(),
                          "kfc-runtime-family-public-state.js");
+      const std::uint64_t overlay_eval_started_ms = monotonic_ms();
       eval_runtime_stage(6, kStoreFullOverlayScript.c_str(),
                          "kfc-runtime-family-full-overlay.js");
+      g_runtime_family_overlay_eval_ms.store(
+          elapsed_ms(overlay_eval_started_ms, monotonic_ms()),
+          std::memory_order_release);
       if (ready) {
         char install_full[256]{};
         const int n = std::snprintf(install_full, sizeof(install_full),
@@ -4970,8 +5044,14 @@ void run_script_hook(MonoObject *executor, MonoObject *bundle) {
           ready = false;
           failed_code = 3;
           note_runtime_stage(7, 3);
-        } else eval_runtime_stage(7, install_full,
-                                  "kfc-runtime-family-full-install.js");
+        } else {
+          const std::uint64_t draft_install_started_ms = monotonic_ms();
+          eval_runtime_stage(7, install_full,
+                             "kfc-runtime-family-full-install.js");
+          g_runtime_family_draft_install_ms.store(
+              elapsed_ms(draft_install_started_ms, monotonic_ms()),
+              std::memory_order_release);
+        }
       }
       // The stock model is used only if a live native relationship is
       // discovered. Its Install candidate flag stays false, and the visual
@@ -7851,6 +7931,22 @@ bool write_runtime_family_report(bool durable = false) {
       "route_back_first_scene_ms", "route_max_view_ms",
       "route_max_scene_ms", "route_timing_samples"};
   static constexpr std::array<const char *,
+      homebrew_tab::kRuntimeFamilyPageFields> page_names = {
+      "category_page_source_mask", "category_page_requests",
+      "category_page_landings", "category_page_nonzero_offsets",
+      "category_page_last_offset", "category_page_last_limit",
+      "category_page_last_products", "category_page_last_total",
+      "category_page_max_ms", "category_page_failures",
+      "category_page_reports"};
+  static constexpr std::array<const char *,
+      homebrew_tab::kRuntimeFamilyImageFields> image_names = {
+      "image_cached_both", "image_network_only", "image_box_only",
+      "image_role_attached", "image_art_count", "image_role_reports"};
+  static constexpr std::array<const char *,
+      homebrew_tab::kRuntimeFamilyScanFields> scan_names = {
+      "cached_module_scans", "cached_module_refresh_max_ms",
+      "cached_module_scan_reports"};
+  static constexpr std::array<const char *,
       homebrew_tab::kRuntimeFamilyInstallFields> install_names = {
       "install_js_navigation_mask", "install_js_arm_polls",
       "install_js_arm_accepted", "install_js_arm_rejected",
@@ -7884,6 +7980,15 @@ bool write_runtime_family_report(bool durable = false) {
       "\nprojection_eval_ms=" +
       std::to_string(g_runtime_family_projection_eval_ms.load(
           std::memory_order_acquire)) +
+       "\nadapter_install_ms=" +
+       std::to_string(g_runtime_family_adapter_install_ms.load(
+           std::memory_order_acquire)) +
+       "\noverlay_eval_ms=" +
+       std::to_string(g_runtime_family_overlay_eval_ms.load(
+           std::memory_order_acquire)) +
+       "\ndraft_install_ms=" +
+       std::to_string(g_runtime_family_draft_install_ms.load(
+           std::memory_order_acquire)) +
        "\nmodule_eval_ms=" +
        std::to_string(g_runtime_family_module_eval_ms.load(
            std::memory_order_acquire)) +
@@ -7934,6 +8039,15 @@ bool write_runtime_family_report(bool durable = false) {
           std::memory_order_acquire)) +
       "\ninstall_js_status_samples=" +
       std::to_string(g_runtime_family_install_revision.load(
+          std::memory_order_acquire)) +
+      "\ncategory_page_status_samples=" +
+      std::to_string(g_runtime_family_page_revision.load(
+          std::memory_order_acquire)) +
+       "\nimage_role_status_samples=" +
+       std::to_string(g_runtime_family_image_revision.load(
+           std::memory_order_acquire)) +
+      "\ncached_module_scan_samples=" +
+      std::to_string(g_runtime_family_scan_revision.load(
           std::memory_order_acquire)) +
       "\nnative_handoff_samples=" +
       std::to_string(g_runtime_native_handoff_revision.load(
@@ -8038,6 +8152,27 @@ bool write_runtime_family_report(bool durable = false) {
     report += route_latency_names[i];
     report += '=';
     report += std::to_string(g_runtime_family_route_latency_values[i].load(
+        std::memory_order_acquire));
+    report += '\n';
+  }
+  for (std::size_t i = 0; i < page_names.size(); ++i) {
+    report += page_names[i];
+    report += '=';
+    report += std::to_string(g_runtime_family_page_values[i].load(
+        std::memory_order_acquire));
+    report += '\n';
+  }
+  for (std::size_t i = 0; i < image_names.size(); ++i) {
+    report += image_names[i];
+    report += '=';
+    report += std::to_string(g_runtime_family_image_values[i].load(
+        std::memory_order_acquire));
+    report += '\n';
+  }
+  for (std::size_t i = 0; i < scan_names.size(); ++i) {
+    report += scan_names[i];
+    report += '=';
+    report += std::to_string(g_runtime_family_scan_values[i].load(
         std::memory_order_acquire));
     report += '\n';
   }
@@ -11898,6 +12033,15 @@ void keep_alive(bool allow_store_helper = false,
     const unsigned runtime_family_route_latency_revision =
         g_runtime_family_route_latency_revision.load(
             std::memory_order_acquire);
+    static unsigned runtime_family_page_written = ~0u;
+    const unsigned runtime_family_page_revision =
+        g_runtime_family_page_revision.load(std::memory_order_acquire);
+    static unsigned runtime_family_image_written = ~0u;
+    const unsigned runtime_family_image_revision =
+        g_runtime_family_image_revision.load(std::memory_order_acquire);
+    static unsigned runtime_family_scan_written = ~0u;
+    const unsigned runtime_family_scan_revision =
+        g_runtime_family_scan_revision.load(std::memory_order_acquire);
     static unsigned runtime_family_install_written = ~0u;
     const unsigned runtime_family_install_revision =
         g_runtime_family_install_revision.load(std::memory_order_acquire);
@@ -11911,6 +12055,9 @@ void keep_alive(bool allow_store_helper = false,
         runtime_family_action_revision != runtime_family_action_written ||
         runtime_family_route_latency_revision !=
             runtime_family_route_latency_written ||
+        runtime_family_page_revision != runtime_family_page_written ||
+        runtime_family_image_revision != runtime_family_image_written ||
+        runtime_family_scan_revision != runtime_family_scan_written ||
         runtime_family_install_revision != runtime_family_install_written;
 #else
     const bool runtime_family_report_changed =
@@ -11918,6 +12065,9 @@ void keep_alive(bool allow_store_helper = false,
         runtime_family_action_revision != runtime_family_action_written ||
         runtime_family_route_latency_revision !=
             runtime_family_route_latency_written ||
+        runtime_family_page_revision != runtime_family_page_written ||
+        runtime_family_image_revision != runtime_family_image_written ||
+        runtime_family_scan_revision != runtime_family_scan_written ||
         runtime_family_install_revision != runtime_family_install_written;
 #endif
     if (runtime_family_report_changed && write_runtime_family_report()) {
@@ -11925,6 +12075,9 @@ void keep_alive(bool allow_store_helper = false,
       runtime_family_action_written = runtime_family_action_revision;
       runtime_family_route_latency_written =
           runtime_family_route_latency_revision;
+      runtime_family_page_written = runtime_family_page_revision;
+      runtime_family_image_written = runtime_family_image_revision;
+      runtime_family_scan_written = runtime_family_scan_revision;
       runtime_family_install_written = runtime_family_install_revision;
 #if defined(HBT_STORE_RUNTIME_FAMILY_SEARCH_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_SEARCH_CANDIDATE
       runtime_family_search_written = runtime_family_search_revision;

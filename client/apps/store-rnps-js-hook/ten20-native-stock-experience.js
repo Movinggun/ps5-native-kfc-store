@@ -328,6 +328,12 @@
       // This native delivery method supplies the category landing VIEW.
       // STRAND/GRID product pages come from the separate catalog service.
       var result = built.landingViews[categoryId];
+      try {
+        var reporter = root.__kfcStoreRuntimeFamilyStatusV1;
+        if (reporter && typeof reporter.categoryPage === 'function')
+          reporter.categoryPage(16, 0, 0, 0, 0, 0,
+            !result || result.type !== 'STORE_REGULAR_GRID_VIEW');
+      } catch (_) {}
       if (!result || result.type !== 'STORE_REGULAR_GRID_VIEW') {
         count('rejected');
         return promiseCtor.reject(new TypeError('invalid native landing view'));

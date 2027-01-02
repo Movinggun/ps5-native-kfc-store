@@ -14,6 +14,9 @@
   var maxArmMs = 2000;
   var configuredOrigin = null;
   var packageArt = /^\/api\/art\/[A-Za-z0-9_-]{3,80}\.(?:cover|hero)\.(?:png|jpe?g|webp)$/;
+  // The shared cover is only used when a catalog entry has no real artwork.
+  // Keep this exact path behind the same pinned-origin and projection checks.
+  var fallbackArt = /^\/api\/art\/store-cover-v1\.png$/;
   var metadataArt = /^\/api\/metadata-art\/[A-Za-z0-9_-]{3,80}\.(?:cover|hero)\.(?:png|jpe?g|webp)$/;
   var enrichedArt = /^\/api\/enriched-art\/[a-f0-9]{64}-(?:512x512|1920x1080)\.png$/;
   var campaignArt = /^\/api\/campaign-art\/[a-z0-9][a-z0-9-]{0,60}-[a-f0-9]{16}-(?:hero|feature|thumbnail|panel|browse)\.png$/;
@@ -81,7 +84,8 @@
   }
   function allowedArt(value) {
     if (state !== 3 || typeof value !== 'string' || !allowed ||
-        !(matchesRoute(value, packageArt) || matchesRoute(value, metadataArt) ||
+        !(matchesRoute(value, packageArt) || matchesRoute(value, fallbackArt) ||
+          matchesRoute(value, metadataArt) ||
           matchesRoute(value, enrichedArt) || matchesRoute(value, campaignArt) ||
           matchesRoute(value, campaignArtV2)) ||
         !own(allowed, value)) return false;
@@ -175,7 +179,8 @@
       if (!Array.isArray(images) || images.length > 8) return null;
       for (var j = 0; j < images.length; ++j) {
         var url = images[j] && images[j].url;
-        if ((matchesRoute(url, packageArt) || matchesRoute(url, metadataArt) ||
+        if ((matchesRoute(url, packageArt) || matchesRoute(url, fallbackArt) ||
+             matchesRoute(url, metadataArt) ||
              matchesRoute(url, enrichedArt) || matchesRoute(url, campaignArt)) &&
             !own(urls, url)) {
           urls[url] = true;

@@ -40,6 +40,22 @@ Other firmware versions, including 12.70, have not been validated with this
 shared ELF. The client discovers the active runtime family and bundle roles at
 run time, but an unknown Store implementation may still need a code update.
 
+### First-run address candidate
+
+A newer development ELF (SHA-256
+`7006EA47B34F74AED8FA271323BBCE6FB5B5021CF2E7A6E600F5213D0E5FC16C`)
+was checked on 14.42 after a full restart. With no saved public server
+address, it opened the PS5 keyboard, saved the entered address with mode 0600,
+and loaded the Store. Latest, Browse, Search, Cart/Back and a game detail
+worked. The same ELF also reached hook ready with an existing address. No
+Install press was made in that run.
+
+The same candidate has not been tested on 10.20, 13.20 or 13.60. A 14.23
+tester reported that the shop opened and a game installed with it. That
+tester had reached the keyboard with an older ELF but hit
+`store_origin_save_failed`. Search, Cart and queue have not yet been
+confirmed on 14.23. The candidate is not part of the published v0.2.0 release.
+
 ### KFCHen navigation candidate
 
 A later Store ELF (SHA-256

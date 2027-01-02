@@ -15,6 +15,22 @@ int main() {
   assert(notices.family_detected(3));
   assert(!notices.family_detected(3));
   assert(!notices.family_detected(2));
+  assert(notices.install_helper_ready());
+  assert(!notices.install_helper_ready());
+  assert(notices.install_activation_result());
+  assert(!notices.install_activation_result());
+  assert(notices.install_js_arm_ready());
+  assert(!notices.install_js_arm_ready());
+  assert(notices.install_js_status_ready());
+  assert(!notices.install_js_status_ready());
+  assert(notices.install_wait_diagnostic());
+  assert(!notices.install_wait_diagnostic());
+  assert(notices.install_activation_ready());
+  assert(!notices.install_activation_ready());
+  assert(notices.install_wait_followup());
+  assert(!notices.install_wait_followup());
+  assert(notices.install_ui_ready());
+  assert(!notices.install_ui_ready());
   assert(std::strcmp(notices.claim_startup_failure_message(true),
                      "KFC Store: RunScript already hooked; Store hook not armed.") == 0);
   assert(!notices.claim_startup_failure_message(false));
@@ -23,6 +39,6 @@ int main() {
   assert(native_notices.family_detected(2));
   assert(!native_notices.family_detected(3));
   assert(std::strcmp(native_notices.claim_startup_failure_message(false),
-                     "KFC Store: Startup failed. See /user/data/KfcStoreProbe.") == 0);
+                     "KFC Store: Startup failed. See /user/data/HomebrewTabRuntime/status.txt.") == 0);
   return 0;
 }

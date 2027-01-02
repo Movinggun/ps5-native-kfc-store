@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <fcntl.h>
 #include <string>
 #include <string_view>
@@ -16,6 +17,18 @@ namespace public_origin_detail {
 
 inline bool trusted_owner(const struct stat &info) {
   return info.st_uid == 0 || info.st_uid == geteuid();
+}
+
+inline bool same_inode(const struct stat &left, const struct stat &right) {
+  return left.st_dev == right.st_dev && left.st_ino == right.st_ino;
+}
+
+inline bool same_directory_path(const std::string &directory,
+                                const struct stat &opened, mode_t unsafe) {
+  struct stat named{};
+  return lstat(directory.c_str(), &named) == 0 &&
+      S_ISDIR(named.st_mode) && same_inode(opened, named) &&
+      trusted_owner(named) && (named.st_mode & unsafe) == 0;
 }
 
 inline bool private_ipv4(std::string_view host) {
@@ -72,11 +85,21 @@ inline std::string read_public_store_origin(
   bool okay = fstat(dir_fd, &folder) == 0 && S_ISDIR(folder.st_mode) &&
       public_origin_detail::trusted_owner(folder) &&
       (folder.st_mode & 022) == 0;
-  const int fd = okay ? openat(dir_fd, "server-origin.txt",
-      O_RDONLY | O_NOFOLLOW) : -1;
+  // A missing first-run file is expected. Probe it with the same path-based
+  // lstat used elsewhere in ShellUI before opening the full path. The checks
+  // on the opened inode remain authoritative.
+  struct stat observed{};
+  const std::string path = dir + "/server-origin.txt";
+  if (!okay || !public_origin_detail::same_directory_path(dir, folder, 022) ||
+      lstat(path.c_str(), &observed) != 0) {
+    (void)close(dir_fd);
+    return {};
+  }
+  const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW);
   struct stat file{};
   okay = okay && fd >= 0 && fstat(fd, &file) == 0 &&
       S_ISREG(file.st_mode) && file.st_nlink == 1 &&
+      public_origin_detail::same_inode(observed, file) &&
       public_origin_detail::trusted_owner(file) &&
       (file.st_mode & 022) == 0 && file.st_size > 0 &&
       file.st_size <= 256;
@@ -90,13 +113,15 @@ inline std::string read_public_store_origin(
       else if (count < 0 && errno == EINTR) continue;
       else { okay = false; break; }
     }
-    struct stat after{}, named{};
+    struct stat after{}, named{}, folder_after{};
     okay = okay && fstat(fd, &after) == 0 &&
-        fstatat(dir_fd, "server-origin.txt", &named,
-                AT_SYMLINK_NOFOLLOW) == 0 &&
-        after.st_dev == file.st_dev && after.st_ino == file.st_ino &&
+        lstat(path.c_str(), &named) == 0 &&
+        fstat(dir_fd, &folder_after) == 0 &&
+        public_origin_detail::same_inode(folder_after, folder) &&
+        public_origin_detail::same_directory_path(dir, folder, 022) &&
+        public_origin_detail::same_inode(after, file) &&
         after.st_size == file.st_size &&
-        named.st_dev == file.st_dev && named.st_ino == file.st_ino &&
+        public_origin_detail::same_inode(named, file) &&
         named.st_size == file.st_size &&
         (named.st_mode & 022) == 0;
   }
@@ -106,6 +131,168 @@ inline std::string read_public_store_origin(
   if (!body.empty() && body.back() == '\n') body.pop_back();
   if (!body.empty() && body.back() == '\r') body.pop_back();
   return valid_public_store_origin(body) ? body : std::string{};
+}
+
+// Publish a first-run selection without replacing an existing origin. The
+// exclusive create is supported by the full-path open used by the reader;
+// a second writer or an unsafe existing entry fails closed.
+enum class PublicStoreOriginWriteStage : unsigned {
+  input_invalid,
+  directory_create,
+  directory_open,
+  directory_stat,
+  directory_unsafe,
+  file_create,
+  file_stat,
+  file_unsafe,
+  file_chmod,
+  content_write,
+  newline_write,
+  file_sync,
+  file_close,
+  cleanup,
+  verify,
+  ready,
+};
+
+struct PublicStoreOriginWriteDiagnostic {
+  PublicStoreOriginWriteStage stage = PublicStoreOriginWriteStage::input_invalid;
+  int error = 0;
+};
+
+inline const char *public_store_origin_write_stage_name(
+    PublicStoreOriginWriteStage stage) {
+  switch (stage) {
+  case PublicStoreOriginWriteStage::input_invalid: return "input_invalid";
+  case PublicStoreOriginWriteStage::directory_create: return "directory_create";
+  case PublicStoreOriginWriteStage::directory_open: return "directory_open";
+  case PublicStoreOriginWriteStage::directory_stat: return "directory_stat";
+  case PublicStoreOriginWriteStage::directory_unsafe: return "directory_unsafe";
+  case PublicStoreOriginWriteStage::file_create: return "file_create";
+  case PublicStoreOriginWriteStage::file_stat: return "file_stat";
+  case PublicStoreOriginWriteStage::file_unsafe: return "file_unsafe";
+  case PublicStoreOriginWriteStage::file_chmod: return "file_chmod";
+  case PublicStoreOriginWriteStage::content_write: return "content_write";
+  case PublicStoreOriginWriteStage::newline_write: return "newline_write";
+  case PublicStoreOriginWriteStage::file_sync: return "file_sync";
+  case PublicStoreOriginWriteStage::file_close: return "file_close";
+  case PublicStoreOriginWriteStage::cleanup: return "cleanup";
+  case PublicStoreOriginWriteStage::verify: return "verify";
+  case PublicStoreOriginWriteStage::ready: return "ready";
+  }
+  return "unknown";
+}
+
+inline bool write_public_store_origin_if_absent(
+    std::string_view origin,
+    std::string_view directory = "/user/data/kfcstore",
+    PublicStoreOriginWriteDiagnostic *diagnostic = nullptr) {
+  const auto finish = [diagnostic](bool ready,
+                                   PublicStoreOriginWriteStage stage,
+                                   int error) {
+    if (diagnostic) *diagnostic = {stage, error};
+    return ready;
+  };
+  if (!valid_public_store_origin(origin) || directory.empty() ||
+      directory.front() != '/' || directory.back() == '/' ||
+      directory.find('\0') != std::string_view::npos)
+    return finish(false, PublicStoreOriginWriteStage::input_invalid, 0);
+  const std::string dir(directory);
+  if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST)
+    return finish(false, PublicStoreOriginWriteStage::directory_create, errno);
+  const int dir_fd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if (dir_fd < 0)
+    return finish(false, PublicStoreOriginWriteStage::directory_open, errno);
+  struct stat folder{};
+  if (fstat(dir_fd, &folder) != 0) {
+    const int error = errno;
+    (void)close(dir_fd);
+    return finish(false, PublicStoreOriginWriteStage::directory_stat, error);
+  }
+  if (!S_ISDIR(folder.st_mode) ||
+      !public_origin_detail::trusted_owner(folder) ||
+      (folder.st_mode & 077) != 0 ||
+      !public_origin_detail::same_directory_path(dir, folder, 077)) {
+    (void)close(dir_fd);
+    return finish(false, PublicStoreOriginWriteStage::directory_unsafe, 0);
+  }
+  const std::string path = dir + "/server-origin.txt";
+  const int fd = open(path.c_str(),
+                      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if (fd < 0) {
+    const int error = errno;
+    (void)close(dir_fd);
+    return finish(false, PublicStoreOriginWriteStage::file_create, error);
+  }
+  bool okay = true;
+  PublicStoreOriginWriteStage failed_stage =
+      PublicStoreOriginWriteStage::ready;
+  int failed_error = 0;
+  const auto fail = [&](PublicStoreOriginWriteStage stage, int error) {
+    if (okay) {
+      okay = false;
+      failed_stage = stage;
+      failed_error = error;
+    }
+  };
+  struct stat file{};
+  bool file_identity_known = false;
+  if (fstat(fd, &file) != 0)
+    fail(PublicStoreOriginWriteStage::file_stat, errno);
+  else file_identity_known = true;
+  if (okay && (!S_ISREG(file.st_mode) || file.st_nlink != 1 ||
+               !public_origin_detail::trusted_owner(file)))
+    fail(PublicStoreOriginWriteStage::file_unsafe, 0);
+  struct stat named{}, folder_after{};
+  if (okay && (lstat(path.c_str(), &named) != 0 ||
+               !public_origin_detail::same_inode(file, named)))
+    fail(PublicStoreOriginWriteStage::file_unsafe, 0);
+  if (okay && (fstat(dir_fd, &folder_after) != 0 ||
+               !public_origin_detail::same_inode(folder_after, folder) ||
+               !public_origin_detail::same_directory_path(dir, folder, 077)))
+    fail(PublicStoreOriginWriteStage::directory_unsafe, 0);
+  if (okay && fchmod(fd, 0600) != 0)
+    fail(PublicStoreOriginWriteStage::file_chmod, errno);
+  std::size_t written = 0;
+  while (okay && written < origin.size()) {
+    const ssize_t count = write(fd, origin.data() + written,
+                                origin.size() - written);
+    if (count > 0) written += static_cast<std::size_t>(count);
+    else if (count < 0 && errno == EINTR) continue;
+    else fail(PublicStoreOriginWriteStage::content_write,
+              count < 0 ? errno : 0);
+  }
+  if (okay) {
+    const ssize_t count = write(fd, "\n", 1);
+    if (count != 1)
+      fail(PublicStoreOriginWriteStage::newline_write,
+           count < 0 ? errno : 0);
+  }
+  if (okay && fsync(fd) != 0)
+    fail(PublicStoreOriginWriteStage::file_sync, errno);
+  if (okay && (fstat(dir_fd, &folder_after) != 0 ||
+               !public_origin_detail::same_inode(folder_after, folder) ||
+               !public_origin_detail::same_directory_path(dir, folder, 077)))
+    fail(PublicStoreOriginWriteStage::directory_unsafe, 0);
+  if (okay && (lstat(path.c_str(), &named) != 0 ||
+               !public_origin_detail::same_inode(file, named)))
+    fail(PublicStoreOriginWriteStage::file_unsafe, 0);
+  if (close(fd) != 0)
+    fail(PublicStoreOriginWriteStage::file_close, errno);
+  (void)close(dir_fd);
+  if (okay && read_public_store_origin(directory) != origin)
+    fail(PublicStoreOriginWriteStage::verify, 0);
+  if (!okay) {
+    // Remove only the inode opened by this invocation. A competing process
+    // replacing the path must not have its file removed by cleanup.
+    struct stat named{};
+    if (file_identity_known && lstat(path.c_str(), &named) == 0 &&
+        named.st_dev == file.st_dev && named.st_ino == file.st_ino &&
+        unlink(path.c_str()) != 0)
+      return finish(false, PublicStoreOriginWriteStage::cleanup, errno);
+    return finish(false, failed_stage, failed_error);
+  }
+  return finish(true, PublicStoreOriginWriteStage::ready, 0);
 }
 
 } // namespace homebrew_tab

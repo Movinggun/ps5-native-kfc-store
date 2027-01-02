@@ -11,10 +11,10 @@ older `HomebrewTab` name. They belong to this same Native Store client. Load
 
 1. Start the separate backend on a PC or NAS reachable by your jailbroken PS5. Complete its browser setup first. Keep the backend running.
 2. Download `NativeStore.elf` from the matching client release. On a fresh PS5 boot, start your jailbreak and ELF loader, leave the original Store closed, and load the ELF.
-3. The PS5 keyboard asks for your backend address. Enter its LAN IP and port, such as `<backend-LAN-IP>:4178`. If the backend uses its default port, you can enter just the IP. Public hosts require an `https://` URL. The ELF checks `/api/health` and reports whether it connected. Correct the address in the keyboard if it cannot connect.
+3. On first load without a saved address, the PS5 keyboard asks for your backend origin. Enter its LAN IP and port, such as `<backend-LAN-IP>:4178`; a private IP can omit `http://`. Public hosts require an `https://` URL. The ELF validates and saves the address before Store hooks are installed. Check that the PS5 can reach your backend if the catalog does not arrive.
 4. Wait for **Hook armed** and **catalog ready**, then open the original PlayStation Store. Look for **Store script received catalog**, then check that the art, tabs, and shelves actually change. The first load saves the address on the console; later boots skip the keyboard.
 
-To change the backend later, close the Store and **send `NativeStore.elf` again** while its hook is already loaded. Wait for installs and the queue to finish first; the editor declines to open while either is active. The PS5 keyboard opens for a new address. After **server connected** and **server saved** appear, reboot the PS5, load the ELF once, and open the Store after **catalog ready**. The new server is applied after reboot so an active install or saved pairing cannot cross over to a different server. Press Circle to cancel and keep the current server, including cancelling any previously staged change. If the first-run keyboard is cancelled, times out, or fails, send the ELF again to reopen it without rebooting.
+To change the backend later, close the Store and finish active installs, then use the administrator-managed server-origin and private binding described below. Reboot the PS5 before loading the ELF against the new server so an active install or saved pairing cannot cross over to a different server. If the first-run keyboard is cancelled, times out, or fails, use a full PS5 restart before retrying the ELF; the injector does not load a second ShellUI copy into the same process generation.
 
 ## PS5 notifications
 
@@ -23,12 +23,10 @@ The payload reports major startup steps on the console. These messages describe 
 | Notification | Meaning |
 | --- | --- |
 | Checking ShellUI and firmware; loading hook into ShellUI | Startup is in progress. |
-| Enter the backend IP and port | First-run PS5 keyboard is open. Enter a LAN IP or `IP:port`; the default port is 4178. |
-| Server connected | `/api/health` answered. The ELF will save this address and continue startup on first run. |
-| Invalid address; server did not answer | Correct the address in the keyboard and retry. Check that the backend is running and reachable from the PS5. |
-| Cannot save address (step, error) | The PS5 reports the failing file operation. Check the backend URL and `/data/kfcstore` through FTP. If the step says `unsafe-existing-file`, preserve that file before replacing it; otherwise use the reported step and error number to diagnose the filesystem. Send the ELF again after fixing it. |
-| Wait for installs and queue to finish | The change editor was deferred. Send the ELF again once the queue is empty. |
-| Server saved. Reboot, then load the ELF again | A change is staged. The current Store session keeps its original server until the next boot. |
+| KFC Store: Enter the server URL, including its port. | First-run PS5 keyboard is open. Enter a private LAN IP with its port or a full HTTPS origin. |
+| KFC Store: Invalid server URL. Use a private LAN IP or HTTPS. | The address did not pass local validation. Correct it in the keyboard. |
+| KFC Store: server address saved. | The selected origin was saved to `/data/kfcstore/server-origin.txt`; Store setup continues. |
+| KFC Store: startup failed (`stage`). | Startup stopped at the named stage. Read `/user/data/HomebrewTabRuntime/status.txt` for the exact status. |
 | Hook armed. Waiting for catalog and Store. | The hook is ready to intercept a fresh Store script. It does **not** mean the Store layout was applied. |
 | Catalog ready (number of packages). Open or reopen Store. | The console helper received and validated the catalog from your backend. |
 | Store script received catalog. Check artwork. | The catalog reached the Store's JavaScript. This does not confirm that its data cache or visible layout changed. Check the Store itself. |
@@ -36,14 +34,13 @@ The payload reports major startup steps on the console. These messages describe 
 | No notification, but `support.txt` appears after the Store has stayed open for 30 seconds | The client saved a neutral `status=render_unverified` snapshot. This does not mean the Store failed or succeeded: the client has no independent proof of visible pixels. Copy the file with `visual.txt` if the Store is blank or keeps its stock tabs. |
 | Still waiting for catalog. Check backend if it persists. | If this remains, check that the backend is running, the PS5 can reach it, and `/data/kfcstore/server-origin.txt` contains the correct origin. |
 | Store setup did not finish. Reopen after catalog is ready. | The Store script did not finish accepting the catalog. Close the original Store completely and reopen it once after **catalog ready**. If it is still blank, reboot and load the ELF before opening Store. A Store script already cached on this boot may not run again just by returning Home. |
-| Open the PS5 keyboard to change Store server | The hook is already loaded. A second ELF send requests the server editor without reinstalling the hook. |
 
-Catalog and layout status messages appear once per ShellUI load. These are startup notifications, not download progress messages. A second ELF send opens the server editor; it does not repair a missed Store startup.
+Catalog and layout status messages appear once per ShellUI load. These are startup notifications, not download progress messages. The injector will not load a second ShellUI copy into the same process generation.
 
 The newer shared runtime family development build adds one-time launch notices
 for **Payload loaded; Store hook armed**, **Catalog ready**, and the detected
 **Native Store route** or **Legacy Store route**. A failed startup reports
-**Startup failed. See /user/data/KfcStoreProbe.** The route notice is based on
+**startup failed (`stage`)** and points to `/user/data/HomebrewTabRuntime/status.txt`. The route notice is based on
 the observed Store runtime family; it does not prove the layout rendered.
 If **RunScript already hooked; Store hook not armed** appears, another ShellUI
 hook owns the method the client needs. The client leaves that hook untouched;
@@ -53,8 +50,9 @@ the bounded target report before changing either payload's configuration.
 See [nexHEN compatibility](NEXHEN_COMPATIBILITY.md) for the confirmed
 RunScript conflict and the available ShellUI configuration workaround.
 These notices are optional and cannot block payload startup if the notification
-service is unavailable. This notification update has passed host checks and a
-PS5 build; its new ELF has not yet been checked on a console.
+service is unavailable. The newest development ELF was checked on 14.42. A
+14.23 tester also reported that the shop opened and a game installed; other
+paths on that firmware still need testing.
 
 If **Store script received catalog** appears but the original Store still has
 stock tabs and empty placeholder shelves, the script ran without a visible
@@ -130,11 +128,11 @@ From the `client` directory in PowerShell, run:
 
 The build produces `apps/native-store-client/build-store-public/NativeStore.elf`, `HomebrewTabShell.elf`, and `store-public-build.json` in the same output directory. `NativeStore.elf` is the file to load on the PS5. The ShellUI ELF is embedded in it and is not sent separately. `store-public-build.json` lists SHA-256 hashes of the linked components. The build checks for embedded private LAN addresses and the required server-origin config marker.
 
-The server's `publicOrigin` must match the console-reachable origin saved in `/data/kfcstore/server-origin.txt`. The PS5 keyboard creates this file on first run. It accepts a private LAN IP with an optional port, adding `http://` and default port 4178 when needed. A public host must use HTTPS. The address must be an origin without a path, credentials, or query parameters. The saved directory and file are private; the reader rejects symlinks, hard links, writable-by-others files, and invalid origins. A missing or invalid file opens the keyboard before Store hooks are installed.
+The server's `publicOrigin` must match the console-reachable origin saved in `/data/kfcstore/server-origin.txt`. The PS5 keyboard creates this file when it is missing. A private LAN IP can omit `http://`, but include the backend's port unless it uses standard HTTP port 80. A public host must use HTTPS. The address must be an origin without a path, credentials, or query parameters. The saved directory and file are private; the reader rejects symlinks, hard links, writable-by-others files, and invalid origins. An existing invalid file is not overwritten by the keyboard and must be repaired by the administrator.
 
-The helper keeps a private copy at `/user/data/KfcStoreRuntime/server-origin.txt` and will not overwrite a different value while running. The console editor stages a change in `/data/kfcstore/server-origin.next`. On the next boot, the ELF moves the old private runtime to a private backup, removes its saved pairing and console identity, binds the new origin, and starts the Store hook. An active session is never silently switched. If activation fails, it leaves the Store hook unloaded and reports the error rather than using an old pairing with the new server.
+The helper keeps a private copy at `/user/data/KfcStoreRuntime/server-origin.txt` and will not overwrite a different value while running. The public ELF does not switch servers in an active session. An administrator changing servers must resolve the old private binding and pairing before the new origin can be used, then restart the PS5 and load the ELF again. If the public and private selections differ, startup fails closed.
 
-If the public address file was changed manually and no longer matches the helper's private selection, the ELF stages a repair and asks for one reboot. Load it again after reboot; the new private selection will be bound before hooks start.
+If the public address file was changed manually and no longer matches the helper's private selection, startup reports a private binding failure. The client does not silently move an existing pairing to the new server.
 
 This public build keeps the PS5 keyboard adapter for Store Search but does not send typed usernames or passwords. The self-hosted server manages console-ID authorization and package permissions. Review and test the ELF against the intended firmware before distributing it.
 

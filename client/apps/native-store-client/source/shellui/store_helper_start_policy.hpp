@@ -14,6 +14,19 @@ inline std::uint64_t store_helper_start_due_ms(std::uint64_t marker_clock,
   return marker_clock + (broker_mode ? 2000u : 15000u);
 }
 
+// Standalone can use the broker's short settle only after its own launcher
+// reported the same ShellUI generation and has actually exited. Missing or
+// unreadable evidence retains the established loader-unwind delay.
+inline bool store_helper_can_start(std::uint64_t now,
+                                   std::uint64_t marker_clock,
+                                   bool broker_mode,
+                                   bool standalone_launcher_exited) {
+  if (!now || !marker_clock || now < marker_clock) return false;
+  if (now >= store_helper_start_due_ms(marker_clock, broker_mode)) return true;
+  return !broker_mode && standalone_launcher_exited &&
+         now - marker_clock >= 2000u;
+}
+
 inline std::uint64_t store_helper_retry_ms(bool broker_mode,
                                             bool launch_pending,
                                             unsigned launch_attempts) {

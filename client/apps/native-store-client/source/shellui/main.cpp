@@ -10,6 +10,7 @@
 #include "store_target_retry.hpp"
 #include "kfchen_broker_client.hpp"
 #include "store_helper_start_policy.hpp"
+#include "store_helper_launcher_report.hpp"
 #if defined(HBT_STORE_SESSION_PROBE) && HBT_STORE_SESSION_PROBE
 #include "executor_name_probe.hpp"
 #include "store_executor_name.hpp"
@@ -198,6 +199,7 @@ extern "C" int sceNetCtlInit(void);
 #include <ctime>
 #include <fcntl.h>
 #include <mutex>
+#include <signal.h>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -1378,6 +1380,34 @@ bool state_dir() {
   return lstat(kDir, &st) == 0 && S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode);
 }
 
+// Separate, best-effort breadcrumb for first-run failures that occur before
+// status.txt can be updated. It contains only fixed stage names, never input.
+void origin_stage(const char *stage) {
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD && \
+    defined(HBT_STORE_NATIVE_LOGIN) && HBT_STORE_NATIVE_LOGIN && \
+    defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && \
+    HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
+  if (!stage || !state_dir()) return;
+  constexpr char path[] = "/user/data/HomebrewTabRuntime/origin-stage.txt";
+  const int fd = open(path, O_WRONLY | O_CREAT | O_NOFOLLOW, 0644);
+  if (fd < 0) return;
+  struct stat file{};
+  if (fstat(fd, &file) == 0 && S_ISREG(file.st_mode) &&
+      (file.st_uid == 0 || file.st_uid == geteuid()) &&
+      ftruncate(fd, 0) == 0) {
+    const std::size_t length = std::strlen(stage);
+    if (length < 64 && write(fd, stage, length) ==
+                           static_cast<ssize_t>(length)) {
+      (void)write(fd, "\n", 1);
+      (void)fsync(fd);
+    }
+  }
+  (void)close(fd);
+#else
+  (void)stage;
+#endif
+}
+
 void status(const char *message) {
   if (!state_dir()) return;
   char tmp[] = "/user/data/HomebrewTabRuntime/status.txt.XXXXXX";
@@ -1496,11 +1526,130 @@ void send_store_launch_notification(const char *message) {
   (void)send(0, &request, sizeof(request), 0);
 }
 
-void notify_store_startup_failure(bool run_script_already_hooked = false) {
+void notify_store_startup_failure(const char *stage,
+                                  bool run_script_already_hooked = false) {
   const char *message = g_store_launch_notification.claim_startup_failure_message(
       run_script_already_hooked);
-  if (message) send_store_launch_notification(message);
+  if (!message) return;
+  if (run_script_already_hooked) {
+    send_store_launch_notification(message);
+    return;
+  }
+  char detail[192];
+  std::snprintf(detail, sizeof(detail),
+                "KFC Store: startup failed (%s). See /user/data/HomebrewTabRuntime/status.txt.",
+                stage);
+  send_store_launch_notification(detail);
 }
+#if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD && \
+    defined(HBT_STORE_NATIVE_LOGIN) && HBT_STORE_NATIVE_LOGIN
+bool prompt_public_store_origin() {
+  // A pre-existing invalid selection needs administrator repair. Do not let
+  // the keyboard silently replace it or change an existing server binding.
+  origin_stage("prompt_lstat_begin");
+  struct stat existing{};
+  const int existing_rc = lstat("/user/data/kfcstore/server-origin.txt",
+                                &existing);
+  const int existing_error = errno;
+  origin_stage("prompt_lstat_done");
+  if (existing_rc == 0 || existing_error != ENOENT) {
+    status("store_origin_existing_file_invalid");
+    notify_store_startup_failure("store_origin_existing_file_invalid");
+    return false;
+  }
+  status("store_origin_prompt_start");
+  origin_stage("prompt_status_done");
+  homebrew_tab::Ps5StoreImePlatform ime;
+  homebrew_tab::NativeStoreLoginPrompt prompt(ime);
+  for (unsigned attempt = 0; attempt < 3; ++attempt) {
+    status("store_origin_ime_opening");
+    origin_stage("prompt_ime_open_begin");
+    const bool opened = prompt.open("KFC Store server URL", false, 128);
+    origin_stage(opened ? "prompt_ime_open_ok" : "prompt_ime_open_failed");
+    if (!opened) {
+      status("store_origin_keyboard_unavailable");
+      notify_store_startup_failure("store_origin_keyboard_unavailable");
+      return false;
+    }
+    status("store_origin_keyboard_open");
+    send_store_launch_notification(
+        "KFC Store: Enter the server URL, including its port.");
+    homebrew_tab::StorePromptResult result =
+        homebrew_tab::StorePromptResult::open;
+    for (unsigned poll = 0; poll < 3600; ++poll) {
+      result = prompt.poll();
+      if (result != homebrew_tab::StorePromptResult::open) break;
+      (void)usleep(50000);
+    }
+    if (result == homebrew_tab::StorePromptResult::open) {
+      prompt.close_and_clear();
+      status("store_origin_keyboard_timed_out");
+      notify_store_startup_failure("store_origin_keyboard_timed_out");
+      return false;
+    }
+    if (result != homebrew_tab::StorePromptResult::accepted) {
+      status(result == homebrew_tab::StorePromptResult::cancelled
+                 ? "store_origin_entry_cancelled"
+                 : "store_origin_keyboard_failed");
+      notify_store_startup_failure(
+          result == homebrew_tab::StorePromptResult::cancelled
+              ? "store_origin_entry_cancelled"
+              : "store_origin_keyboard_failed");
+      return false;
+    }
+    status("store_origin_keyboard_accepted");
+    std::string typed = prompt.take_text_and_clear();
+    if (typed.find("://") == std::string::npos) typed.insert(0, "http://");
+    const std::string origin = kfc::normalize_store_origin(typed);
+    if (!homebrew_tab::valid_public_store_origin(origin)) {
+      send_store_launch_notification(
+          "KFC Store: Invalid server URL. Use a private LAN IP or HTTPS.");
+      continue;
+    }
+    status("store_origin_validated");
+    homebrew_tab::PublicStoreOriginWriteDiagnostic write_diagnostic{};
+    if (!homebrew_tab::write_public_store_origin_if_absent(
+            origin, "/user/data/kfcstore", &write_diagnostic)) {
+      char failure[128];
+      std::snprintf(failure, sizeof(failure),
+                    "store_origin_save_failed stage=%s errno=%d",
+                    homebrew_tab::public_store_origin_write_stage_name(
+                        write_diagnostic.stage),
+                    write_diagnostic.error);
+      status(failure);
+      notify_store_startup_failure(failure);
+      return false;
+    }
+    status("store_origin_saved");
+    send_store_launch_notification("KFC Store: server address saved.");
+    return true;
+  }
+  status("store_origin_entry_invalid");
+  notify_store_startup_failure("store_origin_entry_invalid");
+  return false;
+}
+#endif
+#if defined(HBT_STORE_AVAILABILITY_NOTIFICATIONS) && HBT_STORE_AVAILABILITY_NOTIFICATIONS
+const char *install_activation_outcome_label(
+    homebrew_tab::StoreInstallActivationOutcome outcome) {
+  using Outcome = homebrew_tab::StoreInstallActivationOutcome;
+  switch (outcome) {
+  case Outcome::disabled: return "disabled";
+  case Outcome::ready: return "ready";
+  case Outcome::invalid_evidence: return "invalid evidence";
+  case Outcome::missing_foreground: return "Store scene not verified";
+  case Outcome::missing_private_key: return "helper key missing";
+  case Outcome::private_projection_unavailable: return "private catalog unavailable";
+  case Outcome::helper_refused: return "helper refused";
+  case Outcome::helper_uncertain: return "helper reply uncertain";
+  case Outcome::helper_error: return "helper error";
+  case Outcome::bridge_unavailable: return "install bridge unavailable";
+  case Outcome::channel_unavailable: return "install channel unavailable";
+  case Outcome::reconciliation_required: return "reconciliation required";
+  }
+  return "unknown";
+}
+#endif
 #endif
 
 bool resolve_mono(pid_t pid) {
@@ -9350,6 +9499,40 @@ bool write_store_ui_update_probe_report(std::uint64_t now_ms) {
 }
 #endif
 
+#if defined(HBT_STORE_FULL_VISUAL) && HBT_STORE_FULL_VISUAL
+bool standalone_launcher_report_proves_exit() {
+  constexpr const char *path =
+      "/user/data/HomebrewTabRuntime/launcher-stage.txt";
+  const int fd = open(path, O_RDONLY | O_NOFOLLOW);
+  if (fd < 0) return false;
+  struct stat file{};
+  if (fstat(fd, &file) != 0 || !S_ISREG(file.st_mode) ||
+      file.st_size <= 0 || file.st_size >= 256) {
+    close(fd);
+    return false;
+  }
+  char report[256] = {};
+  std::size_t received = 0;
+  while (received < static_cast<std::size_t>(file.st_size)) {
+    const ssize_t count = read(fd, report + received,
+                               static_cast<std::size_t>(file.st_size) - received);
+    if (count > 0) received += static_cast<std::size_t>(count);
+    else if (count < 0 && errno == EINTR) continue;
+    else break;
+  }
+  close(fd);
+  if (received != static_cast<std::size_t>(file.st_size)) return false;
+  long launcher_pid = 0;
+  if (!homebrew_tab::store_launcher_report_matches_ready(
+          report, static_cast<long>(getpid()), g_probe_generation,
+          &launcher_pid))
+    return false;
+  // A ready report is written just before the outer ELF returns. The
+  // nested port-9021 load is safe only after that process has disappeared.
+  return kill(static_cast<pid_t>(launcher_pid), 0) < 0 && errno == ESRCH;
+}
+#endif
+
 void keep_alive(bool allow_store_helper = false,
                 bool fast_broker_helper = false) {
   (void)allow_store_helper;
@@ -9375,6 +9558,7 @@ void keep_alive(bool allow_store_helper = false,
       homebrew_tab::store_helper_start_due_ms(helper_start_clock,
                                                fast_broker_helper);
   bool helper_start_attempted = false;
+  bool standalone_loader_unwound = false;
   unsigned helper_launch_attempts = 0;
   uint64_t last_account_refresh_ms = helper_start_clock;
   bool last_account_signed_in = false;
@@ -9384,6 +9568,10 @@ void keep_alive(bool allow_store_helper = false,
       homebrew_tab::StoreAccountState::signed_out;
   std::string last_account_console_id;
   uint64_t last_helper_retry_ms = 0;
+#if defined(HBT_STORE_AVAILABILITY_NOTIFICATIONS) && HBT_STORE_AVAILABILITY_NOTIFICATIONS
+  uint64_t install_debug_store_seen_ms = 0;
+  std::string install_debug_last_wait;
+#endif
   homebrew_tab::StoreResidentHelperLiveness helper_liveness;
   homebrew_tab::Ps5StoreResidentIo periodic_io;
   homebrew_tab::StorePeriodicResidentReader periodic_reader(periodic_io);
@@ -9998,12 +10186,20 @@ void keep_alive(bool allow_store_helper = false,
 #endif
 #if defined(HBT_STORE_FULL_VISUAL) && HBT_STORE_FULL_VISUAL
     const uint64_t account_now = monotonic_ms();
+    const bool standalone_launcher_exited = !fast_broker_helper &&
+        !helper_start_attempted && helper_start_clock &&
+        account_now >= helper_start_clock + 2000u &&
+        account_now < helper_start_due_ms &&
+        standalone_launcher_report_proves_exit();
+    standalone_loader_unwound |= standalone_launcher_exited;
+    const bool helper_launch_due_now = homebrew_tab::store_helper_can_start(
+        account_now, helper_start_clock, fast_broker_helper,
+        standalone_loader_unwound);
 #if defined(HBT_STORE_NATIVE_DYNAMIC_CANDIDATE) && HBT_STORE_NATIVE_DYNAMIC_CANDIDATE
     if (first_candidate_loop)
       write_ten20_startup_breadcrumb("worker_account_tick");
 #endif
-    if (!helper_start_attempted && helper_start_due_ms && account_now &&
-        account_now >= helper_start_due_ms) {
+    if (!helper_start_attempted && helper_launch_due_now) {
       // Start the embedded helper only after both mandatory detours and the
       // marker are live. The delay lets the outer port-9021 load unwind.
       helper_start_attempted = true;
@@ -10060,7 +10256,7 @@ void keep_alive(bool allow_store_helper = false,
         account_now >= last_helper_retry_ms &&
         account_now - last_helper_retry_ms >=
             homebrew_tab::store_helper_retry_ms(
-                fast_broker_helper,
+                fast_broker_helper || standalone_loader_unwound,
                 homebrew_tab::store_resident_helper_launch_pending(),
                 helper_launch_attempts)) {
       last_helper_retry_ms = account_now;
@@ -10224,8 +10420,7 @@ void keep_alive(bool allow_store_helper = false,
       // A preexisting, responsive helper can be used immediately.
       const bool helper_ready_for_login =
           g_store_helper_control_ready.load(std::memory_order_acquire);
-      const bool helper_launch_due_for_login = helper_start_due_ms &&
-          account_now && account_now >= helper_start_due_ms;
+      const bool helper_launch_due_for_login = helper_launch_due_now;
       if ((helper_ready_for_login || helper_launch_due_for_login) &&
           store_executor && overlay_ready &&
           native_search.state() != homebrew_tab::StoreSearchState::keyboard &&
@@ -10917,6 +11112,16 @@ void keep_alive(bool allow_store_helper = false,
       last_search_revision = native_search_revision;
     }
 #if defined(HBT_STORE_DIRECT_INSTALL_LIVE) && HBT_STORE_DIRECT_INSTALL_LIVE
+#if defined(HBT_STORE_AVAILABILITY_NOTIFICATIONS) && HBT_STORE_AVAILABILITY_NOTIFICATIONS
+    // Diagnostic notices are emitted only by this worker. Store callbacks
+    // keep their existing nonblocking path, and each notice is once per boot.
+    if (g_store_helper_control_ready.load(std::memory_order_acquire) &&
+        g_store_launch_notification.install_helper_ready())
+      send_store_launch_notification("KFC Install: helper control ready.");
+    if (!install_debug_store_seen_ms &&
+        g_runtime_family_prelude_count.load(std::memory_order_acquire))
+      install_debug_store_seen_ms = account_now;
+#endif
     // The exact Store observer reports readiness from the UI thread only
     // after module #1457 is decorated. Focus can still be transitioning when
     // that marker arrives, so keep the verified epoch briefly and complete
@@ -11016,9 +11221,130 @@ void keep_alive(bool allow_store_helper = false,
                                              std::memory_order_release);
             }
           }
+#if defined(HBT_STORE_AVAILABILITY_NOTIFICATIONS) && HBT_STORE_AVAILABILITY_NOTIFICATIONS
+          if (outcome == homebrew_tab::StoreInstallActivationOutcome::ready) {
+            if (g_store_launch_notification.install_activation_ready())
+              send_store_launch_notification(
+                  g_store_install_ui_epoch.load(std::memory_order_acquire)
+                      ? "KFC Install: activation ready; UI bridge prepared."
+                      : "KFC Install: activation ready; UI snapshot missing.");
+          } else if (g_store_launch_notification.install_activation_result()) {
+            char notice[160];
+            std::snprintf(notice, sizeof(notice),
+                          "KFC Install: activation %s (code %u).",
+                          install_activation_outcome_label(outcome),
+                          outcome_code);
+            send_store_launch_notification(notice);
+          }
+#endif
         }
       }
     }
+#if defined(HBT_STORE_AVAILABILITY_NOTIFICATIONS) && HBT_STORE_AVAILABILITY_NOTIFICATIONS
+    // These indices follow the named install fields in the runtime-family
+    // report: arm accepted=2, status accepted=5, native state=9,
+    // native fresh=10, detail mounted=11. An accepted status can still say
+    // unavailable or carry a stale value.
+    const unsigned js_arm_accepted =
+        g_runtime_family_install_values[2].load(std::memory_order_acquire);
+    const unsigned js_status_accepted =
+        g_runtime_family_install_values[5].load(std::memory_order_acquire);
+    const unsigned js_native_state =
+        g_runtime_family_install_values[9].load(std::memory_order_acquire);
+    const unsigned js_native_fresh =
+        g_runtime_family_install_values[10].load(std::memory_order_acquire);
+    const bool install_status_resolved = js_status_accepted && js_native_fresh &&
+        js_native_state >= 2 && js_native_state <= 7;
+    if (js_arm_accepted && g_store_launch_notification.install_js_arm_ready())
+      send_store_launch_notification("KFC Install: Store UI arm accepted.");
+    if (js_status_accepted &&
+        g_store_launch_notification.install_js_status_ready()) {
+      char notice[128];
+      std::snprintf(notice, sizeof(notice),
+                    "KFC Install: Store UI status received (state %u, fresh %u).",
+                    js_native_state, js_native_fresh);
+      send_store_launch_notification(notice);
+    }
+    if (install_status_resolved &&
+        g_store_launch_notification.install_ui_ready()) {
+      char notice[128];
+      std::snprintf(notice, sizeof(notice),
+                    "KFC Install: Store UI ready (state %u).",
+                    js_native_state);
+      send_store_launch_notification(notice);
+    }
+    const bool install_debug_wait_due = install_debug_store_seen_ms &&
+        account_now >= install_debug_store_seen_ms &&
+        account_now - install_debug_store_seen_ms >= 8000 &&
+        !install_status_resolved &&
+        (account_now - install_debug_store_seen_ms >= 20000
+             ? g_store_launch_notification.install_wait_followup()
+             : g_store_launch_notification.install_wait_diagnostic());
+    if (install_debug_wait_due) {
+      char notice[160] = {};
+      const auto scene = g_store_ui_update_probe.snapshot();
+      const unsigned latch = g_store_ui_install_latch_status.load(
+          std::memory_order_acquire);
+      if (!helper_start_attempted)
+        std::snprintf(notice, sizeof(notice),
+                      "KFC Install wait: helper launch not attempted.");
+      else if (!g_store_helper_control_ready.load(std::memory_order_acquire))
+        std::snprintf(notice, sizeof(notice),
+                      "KFC Install wait: helper control unavailable.");
+      else if (!last_account_signed_in)
+        std::snprintf(notice, sizeof(notice),
+                      "KFC Install wait: account result=%u state=%u.",
+                      static_cast<unsigned>(last_account_result),
+                      static_cast<unsigned>(last_account_state));
+      else if (scene.hook_status != homebrew_tab::StoreUiUpdateHookStatus::armed ||
+               scene.scene_metadata_status != homebrew_tab::StoreUiSceneStatus::ok)
+        std::snprintf(notice, sizeof(notice),
+                      "KFC Install wait: scene hook=%u metadata=%u.",
+                      static_cast<unsigned>(scene.hook_status),
+                      static_cast<unsigned>(scene.scene_metadata_status));
+      else if (latch != 1)
+        std::snprintf(notice, sizeof(notice),
+                      "KFC Install wait: scene latch=%u Home=%u Store=%u.",
+                      latch, scene.scene_home_app, scene.scene_store_main);
+      else if (!g_store_install_activation_attempts.load(
+                   std::memory_order_acquire)) {
+        bool executor_ready = false;
+        {
+          std::lock_guard<std::mutex> lock(g_store_search_executor_mutex);
+          executor_ready = g_store_search_executor_handle &&
+              homebrew_tab::is_store_executor(g_store_search_executor_name);
+        }
+        std::snprintf(notice, sizeof(notice),
+                      "KFC Install wait: activation not entered; executor=%u key=%u.",
+                      executor_ready ? 1u : 0u,
+                      direct_install_key_exhausted ? 0u : 1u);
+      } else if (!g_store_install_ui_epoch.load(std::memory_order_acquire))
+        std::snprintf(notice, sizeof(notice),
+                      "KFC Install wait: activation code=%u; bridge absent.",
+                      g_store_install_activation_outcome.load(
+                          std::memory_order_acquire));
+      else if (!js_arm_accepted)
+        std::snprintf(notice, sizeof(notice),
+                      "KFC Install wait: UI arm not accepted (polls %u).",
+                      g_runtime_family_install_values[1].load(
+                          std::memory_order_acquire));
+      else if (js_status_accepted)
+        std::snprintf(notice, sizeof(notice),
+                      "KFC Install wait: UI state=%u fresh=%u detail=%u.",
+                      js_native_state, js_native_fresh,
+                      g_runtime_family_install_values[11].load(
+                          std::memory_order_acquire));
+      else
+        std::snprintf(notice, sizeof(notice),
+                      "KFC Install wait: UI status not accepted (polls %u).",
+                      g_runtime_family_install_values[4].load(
+                          std::memory_order_acquire));
+      if (install_debug_last_wait != notice) {
+        install_debug_last_wait = notice;
+        send_store_launch_notification(notice);
+      }
+    }
+#endif
     if (account_now >= last_direct_install_reconcile_ms &&
         (!last_direct_install_reconcile_ms ||
          account_now - last_direct_install_reconcile_ms >= 3000)) {
@@ -11531,8 +11857,13 @@ void keep_alive(bool allow_store_helper = false,
     // Keep notification I/O off the Store's RunScript/console hooks. These
     // status samples are numeric-only and are consumed on the existing worker.
     if (g_store_launch_failure_pending.exchange(false,
-            std::memory_order_acq_rel))
-      notify_store_startup_failure();
+            std::memory_order_acq_rel)) {
+      char stage[64];
+      std::snprintf(stage, sizeof(stage), "Store loader stage %u code %u",
+                    g_runtime_family_stage.load(std::memory_order_acquire),
+                    g_runtime_family_eval_code.load(std::memory_order_acquire));
+      notify_store_startup_failure(stage);
+    }
     const unsigned notice_revision = g_runtime_family_status_revision.load(
         std::memory_order_acquire);
     if (notice_revision != 0) {
@@ -11547,8 +11878,12 @@ void keep_alive(bool allow_store_helper = false,
           send_store_launch_notification(family == 2u
               ? "KFC Store: Native Store route detected."
               : "KFC Store: Legacy Store route detected.");
-        else if (family_state == 4u || family_state == 5u)
-          notify_store_startup_failure();
+        else if (family_state == 4u || family_state == 5u) {
+          char stage[48];
+          std::snprintf(stage, sizeof(stage), "Store family state %u",
+                        family_state);
+          notify_store_startup_failure(stage);
+        }
       }
     }
     static std::uint64_t runtime_family_written = ~std::uint64_t{0};
@@ -11731,6 +12066,7 @@ void keep_alive(bool allow_store_helper = false,
 
 int main() {
   onion_log_configure("HomebrewTabShell", nullptr);
+  origin_stage("main_entered");
 #if defined(HBT_STORE_INSTALL_EXPERIMENT) && HBT_STORE_INSTALL_EXPERIMENT
   // Fail closed until an active RunScript HBC byte source is proven. This
   // consumes any patched key before hooks or Store JS can run. No network I/O
@@ -11750,7 +12086,7 @@ int main() {
   if (!generation) {
     status("process_generation_unavailable");
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-    notify_store_startup_failure();
+    notify_store_startup_failure("process_generation_unavailable");
 #endif
     return 1;
   }
@@ -11767,18 +12103,32 @@ int main() {
     g_runtime_family_revision.fetch_add(1, std::memory_order_release);
     (void)write_runtime_family_report(true);
     status("runtime_family_visual_origin_unconfigured");
-    notify_store_startup_failure();
+    notify_store_startup_failure("runtime_family_visual_origin_unconfigured");
     return 1;
   }
 #endif
 #if defined(HBT_STORE_NATIVE_LOGIN) && HBT_STORE_NATIVE_LOGIN
 #if defined(HBT_STORE_PUBLIC_BUILD) && HBT_STORE_PUBLIC_BUILD
+  origin_stage("origin_read_begin");
   g_store_origin = homebrew_tab::read_public_store_origin();
-  if (g_store_origin.empty() || !homebrew_tab::ensure_native_store_origin(
-          "/user/data/KfcStoreRuntime", g_store_origin)) {
+  origin_stage("origin_read_done");
+#if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
+  if (g_store_origin.empty() && !prompt_public_store_origin()) return 1;
+  if (g_store_origin.empty())
+    g_store_origin = homebrew_tab::read_public_store_origin();
+#endif
+  if (g_store_origin.empty()) {
     status("store_origin_unconfigured");
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-    notify_store_startup_failure();
+    notify_store_startup_failure("store_origin_unconfigured");
+#endif
+    return 1;
+  }
+  if (!homebrew_tab::ensure_native_store_origin(
+          "/user/data/KfcStoreRuntime", g_store_origin)) {
+    status("store_origin_private_binding_failed");
+#if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
+    notify_store_startup_failure("store_origin_private_binding_failed");
 #endif
     return 1;
   }
@@ -11879,7 +12229,7 @@ int main() {
   if (!resolve_mono(pid)) {
     status("mono_runtime_unavailable");
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-    notify_store_startup_failure();
+    notify_store_startup_failure("mono_runtime_unavailable");
 #endif
     return 1;
   }
@@ -11889,7 +12239,7 @@ int main() {
   if (!resolve_methods(run, query)) {
     status("required_mono_shape_missing");
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-    notify_store_startup_failure();
+    notify_store_startup_failure("required_mono_shape_missing");
 #endif
     return 1;
   }
@@ -11947,7 +12297,8 @@ int main() {
     status(length > 0 && length < static_cast<int>(sizeof(report)) ? report :
            "foreign_hook_or_unknown_prologue; diagnostic_overflow");
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-    notify_store_startup_failure(run_check.reason == TargetReject::foreign_jump);
+    notify_store_startup_failure(target_reject_name(run_check.reason),
+                                 run_check.reason == TargetReject::foreign_jump);
 #endif
     return 1;
   }
@@ -11966,7 +12317,7 @@ int main() {
                       &g_script_hook, false))) {
     status("detour_prepare_failed; stock rows unchanged");
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-    notify_store_startup_failure();
+    notify_store_startup_failure("detour_prepare_failed");
 #endif
     return 1;
   }
@@ -11978,7 +12329,7 @@ int main() {
                    sizeof(run_code)))) {
     status("target_changed_during_prepare; stock rows unchanged");
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-    notify_store_startup_failure();
+    notify_store_startup_failure("target_changed_during_prepare");
 #endif
     return 1;
   }
@@ -11989,7 +12340,7 @@ int main() {
   if (!store_only && !CommitDetour(&g_query_hook, false)) {
     status("query_detour_commit_failed; stock rows unchanged");
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-    notify_store_startup_failure();
+    notify_store_startup_failure("query_detour_commit_failed");
 #endif
     return 1;
   }
@@ -12003,7 +12354,7 @@ int main() {
   if (!kfchen_broker_mode && !CommitDetour(&g_script_hook, false)) {
     status("script_detour_commit_failed; stock rows unchanged");
 #if defined(HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE) && HBT_STORE_RUNTIME_FAMILY_VISUAL_CANDIDATE
-    notify_store_startup_failure();
+    notify_store_startup_failure("script_detour_commit_failed");
 #endif
     // A committed query detour is process-lifetime. Store-only mode has no
     // committed detour here, so it can return without a resident worker.

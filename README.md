@@ -1,148 +1,53 @@
-# PS5 Native KFC Store
+![KFC Shop night banner](assets/kfc-shop-night.png)
 
-An open source preview that fills the original PlayStation Store interface
-with a catalog served from your own PC or NAS. The repository has two parts:
-the [standalone backend](backend/README.md) and the
-[PS5 client source](client/README.md). The backend also has a browser editor
-for Store tabs and shelves. Published editor changes use the original Store's
-five tab slots and 35 section views, retaining its native layout.
+# KFC Shop
 
-**Source and documentation only. No games, PKGs, standalone game artwork, or
-console firmware are included or distributed. Supply only content you are
-authorized to use.** The screenshots below are captures of the interface and
-contain illustrative cover art; they are not media supplied for hosting.
+KFC Shop brings a library hosted on your PC or NAS into the original PlayStation Store on a jailbroken PS5. The [backend](backend/README.md) scans your packages and serves the catalog; the [client ELF](client/README.md) displays it on the console.
 
-This is a **v0.2.0 preview**. On one PS5 running firmware **13.20**, a fresh
-backend setup scanned 46 packages in 30 games without a manual catalog. The
-matching release ELF accepted the backend address through the PS5 keyboard
-without a separate OnionHEN load. Store artwork, configured tabs, Search, and
-navigation worked, and a 1.03 GB PS5 base game reached Installed. Two queued
-base game installs had completed on an earlier public build. These results do
-not establish compatibility on other firmware. A separate **13.60** tester
-saw the startup and catalog notifications, but the original Store retained
-its stock tabs and empty placeholder shelves. That failure remains unresolved;
-notifications alone do not confirm a visible Store layout.
+[Watch the demo](https://www.youtube.com/watch?v=fvehGI8kflM) · [Downloads](https://github.com/Movinggun/ps5-native-kfc-store/releases)
 
-The newer **shared runtime family development ELF** was tested on PS5
-firmwares **10.20, 13.20, and 14.42**. The same ELF showed the configured
-layout, Search, Cart and Back, and game details on one console running each
-firmware. A download was observed on 14.42; the exact ELF did not receive a
-new Install and queue test on all three. See the
-[firmware validation matrix](client/FIRMWARE_COMPATIBILITY.md) for the precise
-evidence and limits. The latest published release remains the v0.2.0 preview
-until a matching new ELF and backend package are published.
+No games or PKG files are included. Use content you are allowed to host.
 
-In one timed firmware 13.20 run with ShellUI already settled, the fast-start
-client reached **Hook armed** about 2.3 seconds after ELF execution began and
-**Catalog ready** about 6.7 seconds after it began. A newly started ShellUI
-keeps a longer safety wait before injection. **Store script received catalog**
-appears after the original Store runs a fresh script, so its timing depends on
-when you open the Store. It confirms script setup, not visible rendering.
-These measurements are from one console, not a startup-time guarantee.
+## Firmware support
 
-[YouTube demo](https://www.youtube.com/watch?v=fvehGI8kflM)
+These are console tests across development builds, with one console per firmware.
 
-![Latest tab in the original PlayStation Store](backend/docs/screenshots/latest.png)
+| PS5 firmware | Status | What we checked |
+| --- | --- | --- |
+| 10.20 | Tested | Layout, Search, Cart and game details; installs and queue on earlier builds. |
+| 13.20 | Tested | Layout, Search, Cart, game details, installs and queue. |
+| 14.42 | Tested | First-run server setup, layout, Search, Cart and game details. |
+| 14.23 | Tester confirmed | The shop opened and a game installed with the newer development ELF. Search, Cart and queue were not checked. |
+| 13.60 and others | Untested | Compatibility has not been confirmed. |
 
-![PS5 games in the original PlayStation Store](backend/docs/screenshots/ps5-games.png)
+The published v0.2.0 download is an older 13.20 preview and does not include the newest first-run change. See the [firmware notes](client/FIRMWARE_COMPATIBILITY.md) for exact build results.
 
-![Visual editor for the self-hosted Store layout](backend/docs/screenshots/admin-layout.png)
+## Features
 
-![Visual editor preview of the PS5 games shelf](backend/docs/screenshots/admin-ps5-games.png)
+- Browse your catalog in the original Store, with tabs, banners and shelves you can arrange in the browser editor.
+- Scan PS4 and PS5 PKG folders automatically, including base games, updates, add-ons and package artwork.
+- Search, install and queue games from the console, with download progress and speed shown in the Store.
+- Approve consoles and manage access, download limits and transfers from the admin page.
+- Pick up new packages as they appear in your folders, without rebuilding the catalog by hand.
 
-## What it does
+## Screenshots
 
-- Shows a self-hosted game catalog in the original PlayStation Store interface.
-- Lets an administrator rename, reorder, show, or hide compatible tabs and
-  shelves, and choose which games appear in the original Store views.
-- Creates a console ID automatically. Administrators can name each console,
-  assign several permission groups and set its download limit. New setups
-  default to 10,000 Mb/s. Existing limits stay in place.
-- Serves signed package downloads and reports install and queue status to the
-  native client.
-- Finds PS4 and PS5 PKGs in folders you configure, reads their embedded
-  metadata and artwork, and groups base games, updates, and add-ons.
-- Lets an administrator add or remove package folders while the server runs,
-  filter the catalog by platform or folder, and correct package metadata.
-- Shows live download speeds and lets administrators cancel individual
-  transfers. A temporary disconnect leaves the transfer resumable.
-- Supports optional, operator-supplied game notes and cover or hero art in a
-  configurable metadata folder, plus game title and visibility edits.
-- Saves layout drafts separately from the published Store and keeps revision
-  history for restoring earlier layouts.
-- Provides browser controls for console approval, download speeds, permissions,
-  and groups.
+| Latest | Browse |
+| --- | --- |
+| ![Latest tab on PS5](backend/docs/screenshots/latest.png) | ![PS5 games in Browse](backend/docs/screenshots/ps5-games.png) |
+
+![Store layout editor](backend/docs/screenshots/admin-layout.png)
 
 ## Get started
 
-1. Download the matching backend archive and `NativeStore.elf` from the
-   [latest release](https://github.com/Movinggun/ps5-native-kfc-store/releases),
-   then extract the backend archive on a PC or server your PS5 can reach.
-   Choose the ZIP on Windows or the tar.gz on Linux or macOS. On Linux or
-   macOS, install [Node.js 22.13 or newer](https://nodejs.org/) with npm first.
-2. On Windows, double-click **`start-store.cmd`**. On Linux or macOS, open a terminal in
-   the extracted folder and run **`node start.js`**. On Windows, the launcher
-   downloads a verified local Node.js runtime if needed; no administrator
-   rights are needed. The launcher also installs missing server dependencies.
-   Keep its window open while using the Store.
-3. On Windows, complete the setup page that opens in your browser. On Linux or macOS,
-   open the one-time setup link printed in the terminal. Create an admin
-   password, select your PKG folders, and choose the LAN address for the PS5.
-   The backend detects your packages and builds the catalog automatically.
-   The setup page uses a temporary port; use the PS5 server address shown
-   after setup, usually port 4178, when the console asks for it.
-4. Start your jailbreak and ELF loader on a fresh PS5 boot, with the original
-   PlayStation Store closed. Load the matching **`NativeStore.elf`**. The PS5
-   keyboard asks for the backend IP and port shown by setup. Enter it once;
-   the ELF saves it for later boots. Wait for **Catalog ready** before opening
-   the original PlayStation Store. **Store script received catalog** confirms
-   script setup; check the Store itself for the tabs, shelves, and artwork.
-   A separate OnionHEN load was not needed in the tested firmware 13.20 setup.
+1. Get a matching backend archive and client ELF from [Releases](https://github.com/Movinggun/ps5-native-kfc-store/releases). Extract the backend on a PC or NAS that your PS5 can reach.
+2. On Windows, run **start-store.cmd**. On Linux or macOS, install Node.js 22.13 or newer and run **node start.js** in the extracted folder.
+3. Open the setup page shown by the backend. Choose an admin password, add your PKG folders and note the server address it gives you.
+4. On a fresh PS5 boot, start your jailbreak and ELF loader. Leave the original Store closed, then load the matching client ELF. On first use, enter the server address in the PS5 keyboard, including its port.
+5. Approve the console in the admin page if needed. Once **Catalog ready** appears, open the original PlayStation Store.
 
-![First-run backend setup page with empty example fields](backend/docs/screenshots/first-run-setup.png)
+The [backend guide](backend/README.md) covers folders and admin settings. The [client guide](client/README.md) covers console setup, messages and building from source.
 
-To change servers later, close the Store and send `NativeStore.elf` again on
-the same boot. The PS5 keyboard opens to set a new address; reboot and load the
-ELF once to use it. The [client guide](client/README.md#quick-start) explains
-the console messages and what to do if the Store stays blank.
+## Credits and license
 
-The [backend guide](backend/README.md) explains folder scanning,
-configuration, console access, and administrator controls. The
-[client guide](client/README.md) explains the ELF build and PS5 setup.
-
-## Check the full setup
-
-1. In **Administration → Overview**, check that the package folder is readable,
-   the PS5 server address responds, and the package count is greater than zero.
-2. On the PS5, wait for **Hook armed** and **Catalog ready**, then open the
-   original PlayStation Store. **Store script received catalog** should appear.
-3. Check that covers and shelves load, Browse lists your games, Search opens
-   the keyboard, and the controller moves between cards normally.
-4. To verify downloads and installation, choose one small, compatible game
-   you are authorized to use, press **Install** once, and check that its page
-   eventually shows **Installed**. The Store should remain responsive.
-
-If the package count is zero, check the selected folders and the scan status
-in Overview. If the console stays on the ordinary blank Store, close Store
-completely and reopen it after **Catalog ready**. The [client guide](client/README.md#ps5-notifications)
-explains each notification.
-
-For an unsupported Store bundle, the separate
-[optional diagnostic](client/apps/store-rnps-probe/README.md) can capture a
-private bundle sample without changing the Store.
-
-## Source, license, and credits
-
-The project source is released under [GPL-3.0](LICENSE). The backend uses
-Node.js and [sharp](https://sharp.pixelplumbing.com/); its administrator page
-uses [React](https://react.dev/), [Lucide](https://lucide.dev/),
-[TypeScript](https://www.typescriptlang.org/), and [Vite](https://vite.dev/).
-The companion client is built with the
-[PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk),
-[OnionHEN](https://github.com/aydencharles/onionHEN),
-[Jansson](https://github.com/akheron/jansson),
-[libsodium](https://github.com/jedisct1/libsodium), and
-[cJSON](https://github.com/DaveGamble/cJSON). These dependencies and their
-licenses are described in the [backend notices](backend/NOTICE.md) and
-[client documentation](client/README.md). No games, PKGs, or firmware are
-part of this source repository.
+Created by Movinggun, with contributions from NotSoTypicalGamer and [ElNino-Devs' fork](https://github.com/ElNino-Devs/ps5-native-kfc-store-14xx). The source is licensed under [GPL-3.0](LICENSE). Third-party credits and licenses are in the [backend notices](backend/NOTICE.md) and [client notices](client/NOTICE.md).

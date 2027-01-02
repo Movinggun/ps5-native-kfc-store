@@ -11,6 +11,7 @@
 
 #include "../shellui/store_firmware_route.hpp"
 #include "kfchen_broker_fast_path.hpp"
+#include "shellui_stability_policy.hpp"
 
 #if (defined(HBT_STORE_DIAGNOSTIC_ONLY) && HBT_STORE_DIAGNOSTIC_ONLY) || \
     ((defined(HBT_STORE_GENERIC_NATIVE_CANDIDATE) && HBT_STORE_GENERIC_NATIVE_CANDIDATE) && \
@@ -34,6 +35,7 @@ extern "C" {
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 extern "C" {
@@ -55,6 +57,7 @@ constexpr const char *kRuntimeDir = "/data/HomebrewTabRuntime";
 constexpr const char *kLoadedPid = "/data/HomebrewTabRuntime/loaded.pid";
 constexpr const char *kLauncherStage =
     "/data/HomebrewTabRuntime/launcher-stage.txt";
+constexpr const char *kStatus = "/data/HomebrewTabRuntime/status.txt";
 constexpr const char *kAttemptPid = "/system_tmp/HomebrewTab/attempt.pid";
 constexpr const char *kInjectLock = "/system_tmp/HomebrewTab/inject.lock";
 constexpr const char *kDisabledFlag = "/data/HomebrewTab/disabled";
@@ -104,6 +107,24 @@ bool write_attempt_marker(pid_t pid, uint64_t generation) {
     return false;
   }
   return true;
+}
+
+bool fresh_origin_keyboard_status(const struct timespec &attempted) {
+  const int fd = open(kStatus, O_RDONLY | O_NOFOLLOW);
+  if (fd < 0) return false;
+  struct stat file{};
+  char value[48] = {};
+  const bool valid = fstat(fd, &file) == 0 && S_ISREG(file.st_mode) &&
+      (file.st_mtim.tv_sec > attempted.tv_sec ||
+       (file.st_mtim.tv_sec == attempted.tv_sec &&
+        file.st_mtim.tv_nsec > attempted.tv_nsec)) &&
+      file.st_size > 0 && file.st_size < static_cast<off_t>(sizeof(value));
+  const ssize_t length = valid ? read(fd, value, sizeof(value) - 1) : -1;
+  (void)close(fd);
+  return length == static_cast<ssize_t>(
+               sizeof("store_origin_keyboard_open\n") - 1) &&
+      std::memcmp(value, "store_origin_keyboard_open\n",
+                  sizeof("store_origin_keyboard_open\n") - 1) == 0;
 }
 
 // Best-effort, bounded launcher trace. The attempt marker still controls
@@ -159,8 +180,15 @@ bool wait_for_shellui_libraries(pid_t pid, uint64_t generation) {
 
 bool observe_stable_shellui(pid_t pid, uint64_t generation) {
   // A stable process and loaded runtime avoid racing normal ShellUI startup.
+  // A process older than 30 seconds still gets repeated generation and Mono
+  // checks, while a newly started or uncertain process keeps the full wait.
   // The module itself checks its Mono targets and rejects foreign hooks.
-  for (int attempt = 0; attempt < 40; ++attempt) {
+  struct timespec now{};
+  const uint64_t seconds = clock_gettime(CLOCK_REALTIME, &now) == 0 &&
+          now.tv_sec > 0 ? static_cast<uint64_t>(now.tv_sec) : 0;
+  const unsigned samples =
+      homebrew_tab::shellui_stability_samples(generation, seconds);
+  for (unsigned attempt = 0; attempt < samples; ++attempt) {
     if (!same_shell(pid, generation) ||
         get_module_handle(pid, "libmonosgen-2.0.sprx") <= 0)
       return false;
@@ -467,7 +495,7 @@ int main() {
     LOG_INFO("Live KFCHen broker verified; ShellUI stability gate satisfied");
   if (!live_broker && !observe_stable_shellui(shell_pid, generation)) {
     write_launcher_stage("shell_unstable", shell_pid, generation);
-    LOG_ERROR("SceShellUI pid=%d was not stable for 10 seconds", shell_pid);
+    LOG_ERROR("SceShellUI pid=%d failed the stability check", shell_pid);
     close(lock_fd);
     return 1;
   }
@@ -501,6 +529,10 @@ int main() {
     close(lock_fd);
     return 1;
   }
+  struct stat attempt_marker{};
+  const bool attempt_stamp_ready =
+      stat(kAttemptPid, &attempt_marker) == 0 &&
+      S_ISREG(attempt_marker.st_mode);
   write_launcher_stage("injecting", shell_pid, generation, live_broker);
 
   LOG_INFO("Injecting HomebrewTabShell (%zu bytes) into SceShellUI pid=%d",
@@ -517,7 +549,9 @@ int main() {
 
   // The ShellUI component writes this marker only after its hooks commit.
   // An injection that merely returned from ptrace is not considered ready.
-  for (int attempt = 0; attempt < 40; ++attempt) {
+  bool origin_keyboard_seen = false;
+  int keyboard_closed_at = -1;
+  for (int attempt = 0; attempt < 720; ++attempt) {
     if (!same_shell(shell_pid, generation)) {
       write_launcher_stage("shell_restarted", shell_pid, generation,
                            live_broker);
@@ -534,10 +568,30 @@ int main() {
       close(lock_fd);
       return 0;
     }
+    // Only a keyboard status written after this injection extends the normal
+    // 10-second ready wait. Do not mistake a prior boot's status for a live
+    // prompt. Once it closes, allow another 10 seconds for the hook to arm.
+    if (attempt % 4 == 0 && attempt_stamp_ready) {
+      const bool keyboard_open =
+          fresh_origin_keyboard_status(attempt_marker.st_mtim);
+      if (keyboard_open && !origin_keyboard_seen) {
+        origin_keyboard_seen = true;
+        write_launcher_stage("origin_keyboard_open", shell_pid, generation,
+                             live_broker);
+      }
+      if (keyboard_open) keyboard_closed_at = -1;
+      if (origin_keyboard_seen && !keyboard_open && keyboard_closed_at < 0)
+        keyboard_closed_at = attempt;
+    }
+    if ((!origin_keyboard_seen && attempt >= 39) ||
+        (keyboard_closed_at >= 0 && attempt >= keyboard_closed_at + 39))
+      break;
     usleep(250000);
   }
-  write_launcher_stage("ready_timeout", shell_pid, generation, live_broker);
-  LOG_ERROR("HomebrewTabShell did not report ready within 10 seconds");
+  write_launcher_stage(origin_keyboard_seen ? "origin_keyboard_timeout" :
+                       "ready_timeout", shell_pid, generation, live_broker);
+  LOG_ERROR("HomebrewTabShell did not report ready after %s wait",
+            origin_keyboard_seen ? "origin keyboard" : "10-second");
   close(lock_fd);
   return 1;
 }

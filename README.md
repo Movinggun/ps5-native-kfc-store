@@ -48,6 +48,18 @@ The published v0.2.0 download is an older 13.20 preview and does not include the
 
 The [backend guide](backend/README.md) covers folders and admin settings. The [client guide](client/README.md) covers console setup, messages and building from source.
 
-## Credits and license
+## Source, license, and credits
 
-Created by Movinggun, with contributions from NotSoTypicalGamer and [ElNino-Devs' fork](https://github.com/ElNino-Devs/ps5-native-kfc-store-14xx). The source is licensed under [GPL-3.0](LICENSE). Third-party credits and licenses are in the [backend notices](backend/NOTICE.md) and [client notices](client/NOTICE.md).
+The project source is released under [GPL-3.0](LICENSE). The backend uses
+Node.js and [sharp](https://sharp.pixelplumbing.com/); its administrator page
+uses [React](https://react.dev/), [Lucide](https://lucide.dev/),
+[TypeScript](https://www.typescriptlang.org/), and [Vite](https://vite.dev/).
+The companion client is built with the
+[PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk),
+[OnionHEN](https://github.com/aydencharles/onionHEN),
+[Jansson](https://github.com/akheron/jansson),
+[libsodium](https://github.com/jedisct1/libsodium), and
+[cJSON](https://github.com/DaveGamble/cJSON). These dependencies and their
+licenses are described in the [backend notices](backend/NOTICE.md) and
+[client documentation](client/README.md). No games, PKGs, or firmware are
+part of this source repository.
